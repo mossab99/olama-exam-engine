@@ -711,8 +711,12 @@ $diff_labels = array(
         }
 
         $(document).on('click', '.qb-view-unit-btn', function () {
-            activeUnitId = parseInt($(this).data('unit-id'));
-            const unitName = $(this).data('unit-name');
+            openUnit($(this).data('unit-id'));
+        });
+
+        function openUnit(unitId, question = null) {
+            activeUnitId = Number(unitId);
+            const unitName = $(`.qb-view-unit-btn[data-unit-id="${activeUnitId}"]`).data('unit-name');
             $('#qb-active-unit-name').text(unitName);
             $('#q-unit-id').val(activeUnitId);
 
@@ -729,6 +733,7 @@ $diff_labels = array(
                 nonce: olamaExam.nonce,
                 unit_id: activeUnitId
             }, function (res) {
+                if (activeUnitId !== Number(unitId)) return;
                 if (res.success) {
                     lessonsList = res.data;
                     let filterHtml = '<option value="">' + '<?php echo olama_exam_translate("All Lessons"); ?>' + '</option>';
@@ -742,9 +747,16 @@ $diff_labels = array(
                         selectHtml += opt;
                     });
                     
-                    $('#filter-lesson').html(filterHtml).prop('disabled', false).val('');
+                    $('#filter-lesson').html(filterHtml).prop('disabled', false).val(question?.lesson_id || '');
                     $('#q-lesson-id').html(selectHtml).prop('disabled', false);
+                    if (question) {
+                        resetForm();
+                        populateForm(question);
+                        $('#question-modal-title').text('<?php echo olama_exam_translate("Edit Question"); ?>');
+                        $('#question-modal').addClass('active');
+                    }
                 } else {
+                    ExamAdmin.toast('Could not load lessons. Please try again.', 'error');
                     $('#filter-lesson').html('<option value="">' + '<?php echo olama_exam_translate("All Lessons"); ?>' + '</option>').prop('disabled', true);
                     $('#q-lesson-id').html('<option value="0">— <?php echo olama_exam_translate("General Unit Question"); ?> —</option>').prop('disabled', true);
                 }
@@ -754,7 +766,7 @@ $diff_labels = array(
 
             // Scroll to panel
             $('html, body').animate({ scrollTop: $('#qb-questions-panel').offset().top - 40 }, 300);
-        });
+        }
 
         // ── View Lessons Toggle ────────────────────────────────
         $(document).on('click', '.qb-view-lessons-btn', function () {
@@ -1447,6 +1459,10 @@ ${lessonLine}
             } else {
                 postData.unit_id = $('#q-unit-id').val();
                 postData.lesson_id = $('#q-lesson-id').val();
+                if (postData.lesson_id == null || postData.lesson_id === '' || $('#q-lesson-id').prop('disabled')) {
+                    ExamAdmin.toast('Please reload the unit and select a lesson or General Unit Question.', 'error');
+                    return;
+                }
                 postData.profession_id = 0;
                 postData.grade_level_id = 0;
             }
@@ -1620,22 +1636,12 @@ ${lessonLine}
                                 }, function (res) {
                                     if (res.success && res.data.length > 0) {
                                         const q = res.data[0];
-                                        activeUnitId = q.unit_id;
-                                        $('#qb-units-list .qb-unit-card').removeClass('active');
-                                        $(`#qb-units-list .qb-unit-card[data-id="${q.unit_id}"]`).addClass('active');
-                                        loadQuestions();
-                                        resetForm();
-                                        populateForm(q);
-                                        $('#question-modal-title').text('<?php echo olama_exam_translate("Edit Question"); ?>');
-                                        $('#question-modal').addClass('active');
+                                        openUnit(q.unit_id, q);
                                     }
                                 });
                             } else if (unitId) {
                                 // Sub-scenario: Just expand the unit
-                                activeUnitId = unitId;
-                                $('#qb-units-list .qb-unit-card').removeClass('active');
-                                $(`#qb-units-list .qb-unit-card[data-id="${unitId}"]`).addClass('active');
-                                loadQuestions();
+                                openUnit(unitId);
                             }
                         }
                     }, 200);
