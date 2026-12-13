@@ -1488,7 +1488,7 @@ class Olama_Exam_Ajax
 
         $attempt_id = intval($_POST['attempt_id'] ?? 0);
         $student_uid = sanitize_text_field($_POST['student_uid'] ?? '');
-        $answers_json = wp_unslash($_POST['answers_json'] ?? '{}');
+        $answers_json = wp_unslash($_POST['answers_json'] ?? '');
 
         global $wpdb;
         $attempt = $wpdb->get_row($wpdb->prepare("SELECT id, exam_id, exam_type, student_uid, is_preview FROM {$wpdb->prefix}olama_exam_attempts WHERE id = %d", $attempt_id));
@@ -1515,6 +1515,10 @@ class Olama_Exam_Ajax
         // error_log("Olama Exam Debug: Autosave hit. Attempt: " . $attempt_id . " Answers: " . $answers_json);
 
         $result = Olama_Exam_Engine::autosave($attempt_id, $answers_json);
+        if ($attempt && !$attempt->is_preview) {
+            do_action('olama_exam_write_result', 'autosave', $exam_id, $attempt_id,
+                is_wp_error($result) ? $result->get_error_code() : 'ok');
+        }
 
         if (is_wp_error($result)) {
             olama_exam_log("Olama Exam Debug: Autosave error: " . $result->get_error_message());
@@ -1554,7 +1558,15 @@ class Olama_Exam_Ajax
 
         // error_log("Olama Exam Debug: Submit hit. Attempt: " . $attempt_id . " Student: " . $student_uid);
 
-        $result = Olama_Exam_Engine::submit($attempt_id);
+        $final = isset($_POST['answers_json']) ? wp_unslash($_POST['answers_json']) : null;
+        if (!empty($_POST['final_snapshot']) && null === $final) {
+            $final = ''; // Reject an incomplete new-client submission.
+        }
+        $result = Olama_Exam_Engine::submit($attempt_id, $final);
+        if ($attempt && !$attempt->is_preview) {
+            do_action('olama_exam_write_result', 'submit', $exam_id, $attempt_id,
+                is_wp_error($result) ? $result->get_error_code() : 'ok');
+        }
 
         if (is_wp_error($result)) {
             olama_exam_log("Olama Exam Debug: Submit error: " . $result->get_error_message());

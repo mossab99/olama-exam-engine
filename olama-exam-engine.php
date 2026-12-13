@@ -3,7 +3,7 @@
  * Plugin Name: Olama Exam Engine
  * Plugin URI: https://olama.online/exam-engine
  * Description: Secure online exam module for the Olama School System. Supports LaTeX mathematics and MCQ, True/False, Short Answer, Matching, Ordering, Fill-in-the-Blank, and Essay questions with structured imports.
- * Version: 1.2.1
+ * Version: 1.2.2
  * Author: Dr. Mossab Al Hunaity !!
  * Text Domain: olama-exam
  * Domain Path: /languages
@@ -16,7 +16,8 @@ if (!defined('ABSPATH')) {
 }
 
 // ── Constants ──────────────────────────────────────────────────
-define('OLAMA_EXAM_VERSION', '1.2.1');
+define('OLAMA_EXAM_VERSION', '1.2.2');
+define('OLAMA_EXAM_SCHEMA_VERSION', '1.2.1');
 define('OLAMA_EXAM_PATH', plugin_dir_path(__FILE__));
 define('OLAMA_EXAM_URL', plugin_dir_url(__FILE__));
 define('OLAMA_EXAM_BASENAME', plugin_basename(__FILE__));
@@ -208,11 +209,11 @@ function olama_exam_init()
 
     // Check for DB updates
     $current_db = get_option('olama_exam_db_version', '0');
-    if (version_compare($current_db, OLAMA_EXAM_VERSION, '<') || !get_option('olama_exam_db_sync_1_1_3', false) || !get_option('olama_exam_db_sync_acceptance_v1', false)) {
+    if (version_compare($current_db, OLAMA_EXAM_SCHEMA_VERSION, '<') || !get_option('olama_exam_db_sync_1_1_3', false) || !get_option('olama_exam_db_sync_acceptance_v1', false)) {
         Olama_Exam_DB::create_tables();
         Olama_Exam_DB::migrate_student_uid();
         Olama_Exam_DB::migrate_legacy_attempt_student_uids();
-        update_option('olama_exam_db_version', OLAMA_EXAM_VERSION);
+        update_option('olama_exam_db_version', OLAMA_EXAM_SCHEMA_VERSION);
         update_option('olama_exam_db_sync_1_1_3', true);
         update_option('olama_exam_db_sync_acceptance_v1', true);
     }

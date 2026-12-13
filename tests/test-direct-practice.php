@@ -43,7 +43,7 @@ class Practice_DB extends Lifecycle_DB {
     }
     public function update($table, $fields, $where) {
         $set = implode(',', array_map(function($key) { return "$key = ?"; }, array_keys($fields)));
-        $conditions = implode(' AND ', array_map(function($key) { return "$key = ?"; }, array_keys($where)));
+        $conditions = implode(' AND ', array_map(function($key) { return "$key IS ?"; }, array_keys($where)));
         $statement = $this->db->prepare("UPDATE $table SET $set WHERE $conditions");
         $statement->execute(array_merge(array_values($fields), array_values($where)));
         return $statement->rowCount();
@@ -71,7 +71,10 @@ try {
     $resumed = Olama_Exam_Engine::resume_exam($first_id);
     check_lifecycle(is_array($resumed) && $resumed['elapsed_seconds'] === 7200 && $resumed['timer_mode'] === 'elapsed', 'Practice must resume after two hours without being timed out.');
     Olama_Exam_Engine::autosave($first_id, '{"101":true}');
-    $graded = Olama_Exam_Engine::submit($first_id);
+    check_lifecycle(Olama_Exam_Engine::get_attempt($first_id)->answers_json === '{"101":true}', 'Autosave must persist answers.');
+    Olama_Exam_Engine::autosave($first_id, '{"101":false}');
+    $graded = Olama_Exam_Engine::submit($first_id, '{"101":true,"__flags":{}}');
+    check_lifecycle(is_wp_error(Olama_Exam_Engine::autosave($first_id, '{}')), 'Late autosave must fail.');
     check_lifecycle($graded['percentage'] === 100.0 && $graded['show_results'] === 1 && $graded['show_correct_answers'] === 1 && isset($graded['details'][0]['correct_answer']), 'Scores and correct answers must appear immediately after practice submission.');
     check_lifecycle(Olama_Exam_Engine::get_attempt($first_id)->submit_type === 'manual', 'Long practice attempts must not be labeled as timed out.');
     $test_now = '2026-10-31 14:01:00';

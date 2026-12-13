@@ -78,8 +78,7 @@
             }
             state.answers = rawAnswers;
             
-            console.log("Olama Exam JS: Init state answers", state.answers);
-            console.log("Olama Exam JS: Init state flags", state.flags);
+
 
             if (!data.resumed) {
                 state.remainingSeconds = data.duration_minutes * 60;
@@ -670,8 +669,10 @@
         }, 90000); // every 90s
     }
 
+    let savePending = false;
     function doAutosave() {
-        if (state.submitted) return;
+        if (state.submitted || savePending) return;
+        savePending = true;
         // Cancel any pending retry timer before starting a new request
         if (autosaveRetryTimer) {
             clearTimeout(autosaveRetryTimer);
@@ -689,6 +690,8 @@
             student_uid: config.studentUid,
             answers_json: JSON.stringify(state.answers),
         }, function () {
+            savePending = false;
+            if (state.submitted) return;
             autosaveRetryCount = 0; // reset on success
             if (statusEl) {
                 statusEl.className = 'oe-autosave-status oe-saved';
@@ -699,6 +702,8 @@
                 }, 5000);
             }
         }, function () {
+            savePending = false;
+            if (state.submitted) return;
             autosaveRetryCount++;
             if (autosaveRetryCount <= MAX_AUTOSAVE_RETRIES) {
                 // Exponential backoff: 15s, 30s, 60s
@@ -760,24 +765,11 @@
             autosaveRetryTimer = null;
         }
 
-        console.log("Olama Exam JS: Calling autosave before submit with answers:", state.answers);
-
-        // Save answers first, then submit
-        // Persist flags alongside answers
-        const payload = Object.assign({}, state.answers);
-        payload.__flags = state.flags;
-
-        ajax('olama_exam_autosave', {
-            attempt_id: state.attemptId,
-            student_uid: config.studentUid,
-            answers_json: JSON.stringify(payload),
-        }, function () {
-            console.log("Olama Exam JS: Autosave successful before submit");
-            doSubmit();
-        }, function (msg) {
-            console.log("Olama Exam JS: Autosave FAILED before submit:", msg);
-            doSubmit(); // Submit even if save fails
-        });
+        const payload = Object.assign({}, state.answers, { __flags: state.flags });
+        const started = Date.now();
+        const examQuestions = document.getElementById('oe-questions');
+        if (examQuestions) examQuestions.inert = true;
+        doSubmit();
 
         function doSubmit() {
             const submitBtn = document.getElementById('oe-submit-btn');
@@ -787,6 +779,8 @@
             }
 
             ajax('olama_exam_submit', {
+                final_snapshot: 1,
+                answers_json: JSON.stringify(payload),
                 attempt_id: state.attemptId,
                 student_uid: config.studentUid,
             }, function (data) {
@@ -794,6 +788,16 @@
             }, function (msg) {
                 alert('Error: ' + msg);
                 state.submitted = false;
+                state.remainingSeconds -= Math.floor((Date.now() - started) / 1000);
+                if (state.timerMode === 'elapsed' || state.remainingSeconds > 0) {
+                    if (examQuestions) examQuestions.inert = false;
+                    startTimer();
+                    startAutosave();
+                } else {
+                    updateTimerDisplay();
+                    const questions = document.getElementById('oe-questions');
+                    if (questions) questions.inert = true;
+                }
                 if (submitBtn) {
                     submitBtn.disabled = false;
                     submitBtn.textContent = '✅ Submit Exam';
@@ -1036,7 +1040,20 @@
     }
 
     // ── AJAX Helper ───────────────────────────────────────────
+    // Send only aggregate browser observations with the next write.
+    let previousSaveMs = 0, disconnects = 0, imageErrors = 0;
+    window.addEventListener('offline', function () { disconnects++; });
+    window.addEventListener('error', function (event) {
+        if (event.target instanceof HTMLImageElement) imageErrors++;
+    }, true);
     function ajax(action, data, onSuccess, onError) {
+        const startedAt = performance.now();
+        if (action === 'olama_exam_autosave' || action === 'olama_exam_submit') {
+            data.previous_save_ms = previousSaveMs;
+            data.disconnects = disconnects;
+            data.image_errors = imageErrors;
+            disconnects = imageErrors = previousSaveMs = 0;
+        }
         data.action = action;
         data.nonce = config.nonce;
         if (config.isPreview) {
@@ -1078,6 +1095,7 @@
             })
             .then(function (result) {
                 if (result.success) {
+                    if (action === 'olama_exam_autosave') previousSaveMs = Math.round(performance.now() - startedAt);
                     onSuccess(result.data);
                 } else {
                     (onError || function () { })(result.data ? result.data.message : 'Unknown error', result.data);

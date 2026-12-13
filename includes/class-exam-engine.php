@@ -241,11 +241,24 @@ class Olama_Exam_Engine
             return new WP_Error('already_submitted', olama_exam_translate('This attempt has already been submitted.'));
         }
 
-        $wpdb->update(
+        if (!is_string($answers_json) || !is_array(json_decode($answers_json, true))) {
+            return new WP_Error('invalid_answers', 'Invalid answer format.');
+        }
+        $written = $wpdb->update(
             "{$wpdb->prefix}olama_exam_attempts",
             array('answers_json' => $answers_json),
-            array('id' => $attempt_id)
+            array('id' => $attempt_id, 'submitted_at' => null)
         );
+        // MySQL also reports zero for an unchanged answer set.
+        if (0 === $written) {
+            $current = self::get_attempt($attempt_id);
+            if (is_wp_error($current) || $current->submitted_at || $current->answers_json !== $answers_json) {
+                return new WP_Error('save_conflict', 'Could not confirm the current answers.');
+            }
+        }
+        if (false === $written) {
+            return new WP_Error('save_failed', 'Answer save failed. Please retry.');
+        }
 
         return array('saved' => true);
     }
@@ -253,7 +266,7 @@ class Olama_Exam_Engine
     /**
      * Submit an attempt — validate time, grade, and return results
      */
-    public static function submit($attempt_id)
+    public static function submit($attempt_id, $final_answers = null)
     {
         global $wpdb;
         $attempt = self::get_attempt($attempt_id);
@@ -293,15 +306,19 @@ class Olama_Exam_Engine
             $submit_type = 'auto_timeout';
         }
 
-        // Mark as submitted
-        $wpdb->update(
-            "{$wpdb->prefix}olama_exam_attempts",
-            array(
-                'submitted_at' => current_time('mysql'),
-                'submit_type' => $submit_type,
-            ),
-            array('id' => $attempt_id)
-        );
+        // Commit the final snapshot and close the attempt in one conditional write.
+        $fields = array('submitted_at' => current_time('mysql'), 'submit_type' => $submit_type);
+        if (null !== $final_answers) {
+            if (!is_string($final_answers) || !is_array(json_decode($final_answers, true))) {
+                return new WP_Error('invalid_answers', 'Invalid final answer format.');
+            }
+            $fields['answers_json'] = $final_answers;
+        }
+        $written = $wpdb->update("{$wpdb->prefix}olama_exam_attempts", $fields,
+            array('id' => $attempt_id, 'submitted_at' => null));
+        if (1 !== $written) {
+            return new WP_Error('submit_failed', 'Submission could not be confirmed. Check the attempt status.');
+        }
 
         // Grade the attempt
         $results = Olama_Exam_Grader::grade($attempt_id);
