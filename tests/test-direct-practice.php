@@ -7,15 +7,20 @@ function sanitize_textarea_field($value) { return trim((string) $value); }
 function get_current_user_id() { return 1; }
 class Practice_DB extends Lifecycle_DB {
     public $insert_id;
+    public $deadlocks = 0;
+    public $fail_grade = false;
     public $last_error = '';
     public function __construct() {
         parent::__construct();
+        foreach (array('GET_LOCK', 'RELEASE_LOCK') as $fn) {
+            $this->db->sqliteCreateFunction($fn, function() { return 1; });
+        }
         foreach (array('duration_minutes INTEGER DEFAULT 60','max_attempts INTEGER DEFAULT 1',
             "manual_question_ids TEXT DEFAULT '[101]'", "question_mode TEXT DEFAULT 'manual'",'passing_grade INTEGER DEFAULT 50',
             'show_correct_answers INTEGER DEFAULT 0', 'direct_lesson_id INTEGER DEFAULT 11') as $column) {
             $this->db->exec('ALTER TABLE wp_olama_exam_exams ADD COLUMN ' . $column);
         }
-        foreach (array('questions_snapshot_json TEXT','answers_json TEXT','started_at TEXT','submit_type TEXT') as $column) {
+        foreach (array('questions_snapshot_json TEXT','answers_json TEXT','started_at TEXT','submit_type TEXT', "save_token TEXT DEFAULT ''", 'grade_due TEXT') as $column) {
             $this->db->exec('ALTER TABLE wp_olama_exam_attempts ADD COLUMN ' . $column);
         }
         $this->db->exec("CREATE TABLE wp_olama_curriculum_units (id INTEGER, unit_name TEXT, unit_number INTEGER, subject_id INTEGER, grade_id INTEGER, semester_id INTEGER);
@@ -42,6 +47,15 @@ class Practice_DB extends Lifecycle_DB {
         return 1;
     }
     public function update($table, $fields, $where) {
+        if ($this->deadlocks > 0) {
+            $this->deadlocks--;
+            $this->last_error = 'Deadlock found when trying to get lock';
+            return false;
+        }
+        if ($this->fail_grade && isset($fields['score'])) {
+            $this->last_error = 'Simulated grading outage';
+            return false;
+        }
         $set = implode(',', array_map(function($key) { return "$key = ?"; }, array_keys($fields)));
         $conditions = implode(' AND ', array_map(function($key) { return "$key IS ?"; }, array_keys($where)));
         $statement = $this->db->prepare("UPDATE $table SET $set WHERE $conditions");
@@ -137,6 +151,26 @@ try {
         check_lifecycle(Olama_Exam_Engine::get_attempt($excluded_id)->result === 'pending', 'Bulk grading must skip attempts outside its scope.');
     }
     check_lifecycle(Olama_Exam_Grader::apply_unanswered_zero()['updated'] === 0, 'Running the bulk action again must leave results unchanged.');
+    $run = Olama_Exam_Engine::start_exam(20, 'S2', false, false, 'school');
+    $id = $run['attempt_id'];
+    $token = str_repeat('a', 32);
+    $other = str_repeat('b', 32);
+    $wpdb->deadlocks = 1;
+    check_lifecycle(!is_wp_error(Olama_Exam_Engine::autosave($id, '{}', '', $token)), 'Transient deadlock must retry.');
+    check_lifecycle(!is_wp_error(Olama_Exam_Engine::autosave($id, '{}', '', $token)), 'Lost response retry must be idempotent.');
+    check_lifecycle(is_wp_error(Olama_Exam_Engine::autosave($id, '[1]', '', $other)), 'Stale autosave must fail.');
+    check_lifecycle(is_wp_error(Olama_Exam_Engine::submit($id, '[1]', '', $other)), 'Stale final must fail.');
+    check_lifecycle(Olama_Exam_Engine::resume_exam($id)['save_token'] === $token, 'Resume must restore the server version.');
+    $wpdb->fail_grade = true;
+    $receipt = Olama_Exam_Engine::submit($id, '{"101":true}', '', $token);
+    check_lifecycle(!empty($receipt['grading_pending']), 'A saved submission with interrupted grading needs a receipt.');
+    check_lifecycle(!empty(Olama_Exam_Engine::submit($id, '{"101":true}')['already_received']), 'An identical final retry should receive a receipt.');
+    $wpdb->fail_grade = false;
+    $test_now = gmdate('Y-m-d H:i:s', current_time('timestamp') + 180);
+    Olama_Exam_Engine::recover_grades();
+    $row = Olama_Exam_Engine::get_attempt($id);
+    check_lifecycle($row->grade_due === null && $row->score !== null && $row->submitted_at, 'Cron must persist and clear a pending grade.');
+    check_lifecycle(!file_exists($test_dir . '/grading_debug.log'), 'Grading must never dump exam answers to disk.');
     echo "Direct practice unlimited attempts, elapsed timer, immediate review and latest-mark reporting passed.\n";
 } finally {
     ini_set('error_log', $old_error_log);

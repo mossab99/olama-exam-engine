@@ -77,6 +77,9 @@
                 state.flags = {};
             }
             state.answers = rawAnswers;
+            baseToken = data.save_token || '';
+            acknowledged = snapshot();
+            restoreDraft();
             
 
 
@@ -532,6 +535,7 @@
     // ── Flag / Review Marking ─────────────────────────────────
     function toggleFlag(qId) {
         state.flags[qId] = !state.flags[qId];
+        queueDraft();
         const isFlagged = state.flags[qId];
 
         // Update the question card border
@@ -569,6 +573,7 @@
     // ── Answer Tracking ───────────────────────────────────────
     function setAnswer(qId, value) {
         state.answers[qId] = value;
+        queueDraft();
         updateProgress();
 
         // Update card visual
@@ -661,24 +666,78 @@
     var MAX_AUTOSAVE_RETRIES = 3;
     var autosaveRetryTimer = null;
 
-    function startAutosave() {
-        state.autosaveInterval = setInterval(function() {
-            // Reset retry count on scheduled (non-retry) saves
-            autosaveRetryCount = 0;
-            doAutosave();
-        }, 90000); // every 90s
+    let acknowledged, pendingSave, draftTimer, baseToken = '';
+    let savePending = false;
+    let conflict = false;
+
+    function snapshot() {
+        return JSON.stringify(Object.assign({}, state.answers, { __flags: state.flags }));
     }
 
-    let savePending = false;
-    function doAutosave() {
-        if (state.submitted || savePending) return;
-        savePending = true;
-        // Cancel any pending retry timer before starting a new request
-        if (autosaveRetryTimer) {
-            clearTimeout(autosaveRetryTimer);
-            autosaveRetryTimer = null;
-        }
+    function draftKey() {
+        return 'oe_draft_' + state.attemptId + '_' + state.startedAt + '_' + config.studentUid;
+    }
 
+    // Keep recovery local to this tab, including changes made during a request.
+    function storeDraft() {
+        clearTimeout(draftTimer);
+        try {
+            const answers = snapshot();
+            if (!pendingSave && answers === acknowledged) {
+                sessionStorage.removeItem(draftKey());
+            } else {
+                sessionStorage.setItem(draftKey(), JSON.stringify({
+                    answers, baseToken, pending: pendingSave && pendingSave.token
+                }));
+            }
+        } catch (e) { /* Storage can be unavailable on managed devices. */ }
+    }
+
+    function queueDraft() {
+        clearTimeout(draftTimer);
+        draftTimer = setTimeout(storeDraft, 250);
+    }
+
+    function restoreDraft() {
+        try {
+            const draft = JSON.parse(sessionStorage.getItem(draftKey()));
+            if (!draft || ![draft.baseToken, draft.pending].includes(baseToken)) return;
+            const answers = JSON.parse(draft.answers);
+            state.flags = answers.__flags || {};
+            delete answers.__flags;
+            state.answers = answers;
+        } catch (e) { /* Keep the server snapshot. */ }
+    }
+
+    window.addEventListener('pagehide', function () {
+        if (state.attemptId && !state.submitted) storeDraft();
+    });
+
+    function startAutosave() {
+        clearTimeout(state.autosaveInterval);
+        state.autosaveInterval = setTimeout(function tick() {
+            if (state.submitted || conflict) return;
+            state.autosaveInterval = setTimeout(tick, 90000);
+            if (!autosaveRetryTimer) {
+                autosaveRetryCount = 0;
+                doAutosave();
+            }
+        }, 60000 + Math.floor(Math.random() * 30000));
+    }
+
+    function doAutosave() {
+        autosaveRetryTimer = null;
+        if (state.submitted || savePending || conflict) return;
+        if (!pendingSave) {
+            const answers = snapshot();
+            if (answers === acknowledged) return;
+            const bytes = crypto.getRandomValues(new Uint8Array(16));
+            const token = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+            pendingSave = { answers, token };
+        }
+        const sent = pendingSave;
+        savePending = true;
+        storeDraft();
         var statusEl = document.getElementById('oe-autosave-status');
         if (statusEl) {
             statusEl.className = 'oe-autosave-status oe-saving';
@@ -688,26 +747,51 @@
         ajax('olama_exam_autosave', {
             attempt_id: state.attemptId,
             student_uid: config.studentUid,
-            answers_json: JSON.stringify(state.answers),
+            answers_json: sent.answers,
+            base_token: baseToken,
+            save_token: sent.token,
         }, function () {
+            baseToken = sent.token;
+            acknowledged = sent.answers;
+            pendingSave = null;
             savePending = false;
             if (state.submitted) return;
-            autosaveRetryCount = 0; // reset on success
+            storeDraft();
+            const retried = autosaveRetryCount > 0;
+            autosaveRetryCount = 0;
+            if (snapshot() !== acknowledged) {
+                // Avoid a tight save loop while a student is typing a long essay.
+                if (retried) autosaveRetryTimer = setTimeout(doAutosave, 1500);
+                if (statusEl) statusEl.textContent = '';
+                return;
+            }
             if (statusEl) {
                 statusEl.className = 'oe-autosave-status oe-saved';
                 statusEl.textContent = '💾 ' + (document.documentElement.lang === 'ar' ? 'تم الحفظ' : 'Saved just now');
                 setTimeout(function () {
+                    if (!statusEl.classList.contains('oe-saved')) return;
                     statusEl.textContent = '';
                     statusEl.className = 'oe-autosave-status';
                 }, 5000);
             }
-        }, function () {
+        }, function (message, error) {
             savePending = false;
+            if (error && error.code === 'save_conflict') {
+                conflict = true;
+                if (statusEl) {
+                    statusEl.className = 'oe-autosave-status oe-failed';
+                    statusEl.textContent = document.documentElement.lang === 'ar' ? 'توقف الحفظ' : 'Save conflict';
+                }
+                if (!state.submitted) alert(document.documentElement.lang === 'ar'
+                    ? 'تغيرت المحاولة في نافذة أخرى. توقف الحفظ. تحقق من النافذة الأخرى قبل إعادة التحميل.'
+                    : message);
+                return;
+            }
             if (state.submitted) return;
             autosaveRetryCount++;
             if (autosaveRetryCount <= MAX_AUTOSAVE_RETRIES) {
                 // Exponential backoff: 15s, 30s, 60s
-                var delay = Math.min(15000 * autosaveRetryCount, 60000);
+                var delay = Math.min(15000 * Math.pow(2, autosaveRetryCount - 1), 60000) * (0.8 + Math.random() * 0.2);
                 if (statusEl) {
                     statusEl.className = 'oe-autosave-status oe-failed';
                     statusEl.textContent = '⚠️ ' + (document.documentElement.lang === 'ar' ? 'فشل الحفظ، سيتم إعادة المحاولة...' : 'Save failed, will retry...');
@@ -717,12 +801,9 @@
                 // Stop retrying after max attempts
                 if (statusEl) {
                     statusEl.className = 'oe-autosave-status oe-failed';
-                    statusEl.textContent = '⚠️ ' + (document.documentElement.lang === 'ar' ? 'تعذر الحفظ. إجاباتك محفوظة محلياً.' : 'Could not save. Your answers are stored locally.');
+                    statusEl.textContent = '⚠️ ' + (document.documentElement.lang === 'ar' ? 'تعذر الحفظ. أبقِ هذه الصفحة مفتوحة.' : 'Save failed. Keep this tab open.');
                 }
-                // Store answers in localStorage as fallback
-                try {
-                    localStorage.setItem('oe_answers_' + state.attemptId, JSON.stringify(state.answers));
-                } catch(e) {}
+                storeDraft();
             }
         });
     }
@@ -755,10 +836,11 @@
 
     function submitExam(isTimeout) {
         if (state.submitted) return;
+        storeDraft();
         state.submitted = true;
 
         clearInterval(state.timerInterval);
-        clearInterval(state.autosaveInterval);
+        clearTimeout(state.autosaveInterval);
         // Cancel any pending autosave retry
         if (autosaveRetryTimer) {
             clearTimeout(autosaveRetryTimer);
@@ -780,10 +862,13 @@
 
             ajax('olama_exam_submit', {
                 final_snapshot: 1,
+                base_token: baseToken,
+                pending_token: pendingSave ? pendingSave.token : '',
                 answers_json: JSON.stringify(payload),
                 attempt_id: state.attemptId,
                 student_uid: config.studentUid,
             }, function (data) {
+                try { sessionStorage.removeItem(draftKey()); } catch (e) {}
                 showResults(data);
             }, function (msg) {
                 alert('Error: ' + msg);
@@ -1071,7 +1156,11 @@
             }
         });
 
+        const controller = action === 'olama_exam_autosave' && typeof AbortController !== 'undefined'
+            ? new AbortController() : null;
+        const timeout = controller && setTimeout(() => controller.abort(), 20000);
         fetch(config.ajaxUrl, {
+            signal: controller ? controller.signal : undefined,
             method: 'POST',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
             body: params.toString(),
@@ -1094,6 +1183,7 @@
                 });
             })
             .then(function (result) {
+                if (timeout) clearTimeout(timeout);
                 if (result.success) {
                     if (action === 'olama_exam_autosave') previousSaveMs = Math.round(performance.now() - startedAt);
                     onSuccess(result.data);
@@ -1102,6 +1192,7 @@
                 }
             })
             .catch(function (err) {
+                if (timeout) clearTimeout(timeout);
                 (onError || function () { })(err.message || 'Network error');
             });
     }

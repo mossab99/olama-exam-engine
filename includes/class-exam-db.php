@@ -129,6 +129,8 @@ class Olama_Exam_DB
             attempt_number INT UNSIGNED NOT NULL DEFAULT 1,
             questions_snapshot_json LONGTEXT NOT NULL,
             answers_json LONGTEXT NULL,
+            save_token VARCHAR(32) NOT NULL DEFAULT '',
+            grade_due DATETIME NULL,
             score DECIMAL(8,2) NULL,
             max_score DECIMAL(8,2) NULL,
             percentage DECIMAL(5,2) NULL,
@@ -142,6 +144,7 @@ class Olama_Exam_DB
             KEY idx_exam (exam_id),
             KEY idx_student (student_uid),
             KEY idx_exam_student (exam_id, student_uid),
+            KEY idx_grade_due (grade_due),
             KEY idx_result (result)
         ) $charset;";
 

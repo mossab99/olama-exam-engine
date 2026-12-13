@@ -71,7 +71,11 @@ class Olama_Exam_Manager
         if (!wp_next_scheduled('olama_exam_close_expired')) {
             wp_schedule_event(time() + 60, 'olama_exam_minute', 'olama_exam_close_expired');
         }
-        self::close_expired_exams();
+        add_action('olama_exam_close_expired', array('Olama_Exam_Engine', 'recover_grades'));
+        // The scheduled sweep and start-time gate cover frequent student AJAX calls.
+        if (!wp_doing_ajax() && !wp_doing_cron() && !defined('XMLRPC_REQUEST')) {
+            self::close_expired_exams();
+        }
     }
 
     public static function lifecycle_schedules($schedules)

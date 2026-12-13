@@ -86,24 +86,48 @@ class Olama_Exam_Engine
             }
         }
 
+        $type = $is_acceptance ? 'acceptance' : ($is_student_acceptance ? 'student_acceptance' : 'school');
+        // Serialize only starts for this student and exam. Release even on resume or error.
+        $key = 'oee:' . sha1($wpdb->prefix . ':' . (int) $exam_id . ':' . strtolower(trim($student_uid)));
+        if ((int) $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 3)', $key)) !== 1) {
+            return new WP_Error('start_busy', 'Exam start is busy. Please retry.');
+        }
+        try {
+            return self::create_or_resume($exam, $exam_id, $student_uid, $is_preview, $is_admin_override, $now, $type);
+        } finally {
+            $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $key));
+        }
+    }
+
+    private static function create_or_resume($exam, $exam_id, $student_uid, $is_preview, $is_admin_override, $now, $type)
+    {
+        global $wpdb;
+        $is_acceptance = $type === 'acceptance';
+        $is_student_acceptance = $type === 'student_acceptance';
         // Check for existing unsubmitted attempt (resume instead)
         $existing = $wpdb->get_row($wpdb->prepare(
             "SELECT id FROM {$wpdb->prefix}olama_exam_attempts 
-             WHERE exam_id = %d AND student_uid = %s AND submitted_at IS NULL
+             WHERE exam_id = %d AND student_uid = %s AND exam_type = %s AND is_preview = %d AND submitted_at IS NULL
              ORDER BY started_at DESC LIMIT 1",
             $exam_id,
-            $student_uid
+            $student_uid, $type, (int) $is_preview
         ));
+        if (!empty($wpdb->last_error)) {
+            return new WP_Error('start_failed', 'Could not check the existing attempt. Please retry.');
+        }
         if ($existing) {
             return self::resume_exam($existing->id);
         }
 
         // Check max attempts (unless preview or override)
         $attempt_count = $wpdb->get_var($wpdb->prepare(
-            "SELECT COUNT(*) FROM {$wpdb->prefix}olama_exam_attempts WHERE exam_id = %d AND student_uid = %s",
+            "SELECT COUNT(*) FROM {$wpdb->prefix}olama_exam_attempts WHERE exam_id = %d AND student_uid = %s AND exam_type = %s AND is_preview = %d",
             $exam_id,
-            $student_uid
+            $student_uid, $type, (int) $is_preview
         ));
+        if (null === $attempt_count) {
+            return new WP_Error('start_failed', 'Could not check the attempt limit. Please retry.');
+        }
         if (!$is_preview && !$is_admin_override && !Olama_Exam_Manager::is_direct($exam) && $attempt_count >= $exam->max_attempts) {
             return new WP_Error('max_attempts', olama_exam_translate('You have used all your attempts for this exam.'));
         }
@@ -134,18 +158,20 @@ class Olama_Exam_Engine
             shuffle($question_order);
         }
 
+        $categories = array();
+        if ($is_student_acceptance) {
+            $ids = array_unique(array_filter(array_map('intval', array_column($questions, 'category_id'))));
+            if ($ids) {
+                $rows = $wpdb->get_results("SELECT id, name FROM {$wpdb->prefix}olama_exam_question_categories WHERE id IN (" . implode(',', $ids) . ")");
+                $categories = array_column($rows, 'name', 'id');
+            }
+        }
         foreach ($question_order as $idx) {
             $q = $questions[$idx];
             $answers = json_decode($q->answers_json, true) ?: array();
             $student_data = self::prepare_student_question($q->type, $answers);
 
-            $cat_name = '';
-            if ($is_student_acceptance && !empty($q->category_id)) {
-                $cat_name = $wpdb->get_var($wpdb->prepare(
-                    "SELECT name FROM {$wpdb->prefix}olama_exam_question_categories WHERE id = %d LIMIT 1",
-                    intval($q->category_id)
-                ));
-            }
+            $cat_name = $categories[$q->category_id ?? 0] ?? '';
 
             $snapshot[] = array(
                 'question_id' => intval($q->id),
@@ -226,53 +252,85 @@ class Olama_Exam_Engine
         );
     }
 
-    /**
-     * Autosave student answers
-     */
-    public static function autosave($attempt_id, $answers_json)
+    // Retry single, conditional writes only. Never replay an entire submission.
+    public static function update_attempt($fields, $where)
     {
         global $wpdb;
-        $attempt = self::get_attempt($attempt_id);
-        if (is_wp_error($attempt))
-            return $attempt;
-
-        // Verify not yet submitted
-        if ($attempt->submitted_at) {
-            return new WP_Error('already_submitted', olama_exam_translate('This attempt has already been submitted.'));
+        for ($try = 0; ; $try++) {
+            $result = $wpdb->update("{$wpdb->prefix}olama_exam_attempts", $fields, $where);
+            if ($result !== false || $try >= 2 || !preg_match('/deadlock|lock wait timeout/i', $wpdb->last_error)) {
+                return $result;
+            }
+            usleep(random_int(10000, 40000) * ($try + 1));
         }
+    }
 
+    public static function autosave($attempt_id, $answers_json, $base = '', $token = '')
+    {
+        global $wpdb;
         if (!is_string($answers_json) || !is_array(json_decode($answers_json, true))) {
             return new WP_Error('invalid_answers', 'Invalid answer format.');
         }
-        $written = $wpdb->update(
-            "{$wpdb->prefix}olama_exam_attempts",
-            array('answers_json' => $answers_json),
-            array('id' => $attempt_id, 'submitted_at' => null)
-        );
-        // MySQL also reports zero for an unchanged answer set.
-        if (0 === $written) {
-            $current = self::get_attempt($attempt_id);
-            if (is_wp_error($current) || $current->submitted_at || $current->answers_json !== $answers_json) {
-                return new WP_Error('save_conflict', 'Could not confirm the current answers.');
-            }
+        if (($token !== '' || $base !== '') && (!preg_match('/^[a-f0-9]{32}$/D', $token) || $token === $base)) {
+            return new WP_Error('invalid_token', 'Invalid save token.');
         }
+        $written = self::update_attempt(
+            array('answers_json' => $answers_json, 'save_token' => $token),
+            array('id' => $attempt_id, 'submitted_at' => null, 'save_token' => $base)
+        );
         if (false === $written) {
             return new WP_Error('save_failed', 'Answer save failed. Please retry.');
         }
-
+        if (0 === $written) {
+            // A lost response can cause an identical retry. Never acknowledge a different snapshot.
+            $row = $wpdb->get_row($wpdb->prepare(
+                "SELECT submitted_at, save_token, answers_json FROM {$wpdb->prefix}olama_exam_attempts WHERE id = %d", $attempt_id
+            ));
+            if (!$row || $row->submitted_at || $row->save_token !== $token || $row->answers_json !== $answers_json) {
+                return new WP_Error('save_conflict', 'This attempt changed elsewhere. Check the other tab before reloading.');
+            }
+        }
         return array('saved' => true);
+    }
+
+    public static function recover_grades()
+    {
+        global $wpdb;
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT id, grade_due FROM {$wpdb->prefix}olama_exam_attempts WHERE grade_due <= %s AND submitted_at IS NOT NULL ORDER BY grade_due LIMIT 10",
+            current_time('mysql')
+        ));
+        foreach ($rows as $row) {
+            // Lease the retry so concurrent cron workers cannot both claim it.
+            $next = gmdate('Y-m-d H:i:s', current_time('timestamp') + 300);
+            if (1 === self::update_attempt(array('grade_due' => $next), array('id' => $row->id, 'grade_due' => $row->grade_due))) {
+                Olama_Exam_Grader::grade($row->id);
+            }
+        }
     }
 
     /**
      * Submit an attempt — validate time, grade, and return results
      */
-    public static function submit($attempt_id, $final_answers = null)
+    public static function submit($attempt_id, $final_answers = null, $base = '', $pending = '')
     {
         global $wpdb;
-        $attempt = self::get_attempt($attempt_id);
-        if (is_wp_error($attempt))
-            return $attempt;
+        $attempt = $wpdb->get_row($wpdb->prepare(
+            "SELECT exam_id, exam_type, started_at, submitted_at, save_token FROM {$wpdb->prefix}olama_exam_attempts WHERE id = %d",
+            $attempt_id
+        ));
+        if (!$attempt) {
+            return new WP_Error('not_found', 'Attempt not found.');
+        }
 
+        if ($attempt->submitted_at && is_string($final_answers)) {
+            $stored = $wpdb->get_var($wpdb->prepare(
+                "SELECT answers_json FROM {$wpdb->prefix}olama_exam_attempts WHERE id = %d", $attempt_id
+            ));
+            if ($stored === $final_answers) {
+                return array('attempt_id' => $attempt_id, 'show_results' => 0, 'already_received' => true);
+            }
+        }
         if ($attempt->submitted_at) {
             return new WP_Error('already_submitted', olama_exam_translate('This attempt has already been submitted.'));
         }
@@ -314,15 +372,36 @@ class Olama_Exam_Engine
             }
             $fields['answers_json'] = $final_answers;
         }
-        $written = $wpdb->update("{$wpdb->prefix}olama_exam_attempts", $fields,
-            array('id' => $attempt_id, 'submitted_at' => null));
+        $fields['grade_due'] = gmdate('Y-m-d H:i:s', current_time('timestamp') + 120);
+        // A final snapshot may overtake this tab's own in-flight save.
+        $tokens = null === $final_answers ? array($attempt->save_token) : array($base);
+        if ($pending !== '') {
+            $tokens[] = $pending;
+        }
+        foreach (array_unique($tokens) as $token) {
+            $written = self::update_attempt($fields, array('id' => $attempt_id, 'submitted_at' => null, 'save_token' => $token));
+            if (0 !== $written) {
+                break;
+            }
+        }
         if (1 !== $written) {
-            return new WP_Error('submit_failed', 'Submission could not be confirmed. Check the attempt status.');
+            if (0 === $written && null !== $final_answers) {
+                $saved = $wpdb->get_row($wpdb->prepare(
+                    "SELECT answers_json, submitted_at FROM {$wpdb->prefix}olama_exam_attempts WHERE id = %d", $attempt_id
+                ));
+                if ($saved && $saved->submitted_at && $saved->answers_json === $final_answers) {
+                    return array('attempt_id' => $attempt_id, 'show_results' => 0, 'already_received' => true);
+                }
+            }
+            return new WP_Error('submit_failed', 'Submission could not be confirmed. Check the attempt status and other tabs.');
         }
 
         // Grade the attempt
         $results = Olama_Exam_Grader::grade($attempt_id);
 
+        if (is_wp_error($results)) {
+            return array('attempt_id' => $attempt_id, 'show_results' => 0, 'grading_pending' => true);
+        }
         return $results;
     }
 
@@ -417,6 +496,7 @@ class Olama_Exam_Engine
             'timer_mode' => Olama_Exam_Manager::is_direct($exam) ? 'elapsed' : 'countdown',
             'elapsed_seconds' => max(0, $elapsed),
             'questions' => $display_questions,
+            'save_token' => $attempt->save_token,
             'answers' => $answers,
             'total_questions' => count($display_questions),
             'resumed' => true,

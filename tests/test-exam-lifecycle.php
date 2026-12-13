@@ -6,6 +6,8 @@ class WP_Error {
     public function __construct($code, $message) { $this->code = $code; }
 }
 function is_wp_error($v) { return $v instanceof WP_Error; }
+function wp_doing_ajax() { return false; }
+function wp_doing_cron() { return false; }
 function absint($v) { return abs((int) $v); }
 function sanitize_text_field($v) { return trim((string) $v); }
 function olama_exam_translate($v) { return $v; }
@@ -48,6 +50,7 @@ class Lifecycle_DB {
             return $match[0] === '%d' ? (string) (int) $value : $this->db->quote($value);
         }, $sql);
     }
+    public function get_var($sql) { return 1; } // Simulate advisory locks in SQLite.
     public function query($sql) { return $this->db->exec($sql); }
     public function get_row($sql) {
         if (strpos($sql, 'WHERE exam_id =') !== false) throw new Passed_Start_Gate();

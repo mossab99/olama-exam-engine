@@ -28,12 +28,6 @@ class Olama_Exam_Grader
         $snapshot = json_decode($attempt->questions_snapshot_json, true) ?: array();
         $answers = json_decode($attempt->answers_json, true) ?: array();
 
-        // DEBUG: Log to a file we can read
-        $debug_info = "Attempt ID: " . $attempt_id . "\n";
-        $debug_info .= "Snapshot: " . print_r($snapshot, true) . "\n";
-        $debug_info .= "Answers: " . print_r($answers, true) . "\n";
-        file_put_contents(WP_CONTENT_DIR . '/grading_debug.log', $debug_info);
-
         $total_score = 0;
         $max_score = 0;
         $has_essay = false;
@@ -109,16 +103,20 @@ class Olama_Exam_Grader
         }
 
         // Update attempt row
-        $wpdb->update(
-            "{$wpdb->prefix}olama_exam_attempts",
+        $written = Olama_Exam_Engine::update_attempt(
             array(
+                'grade_due' => null,
                 'score' => $total_score,
                 'max_score' => $max_score,
                 'percentage' => $percentage,
                 'result' => $result_status,
             ),
-            array('id' => $attempt_id)
+            array('id' => $attempt_id, 'grade_due' => $attempt->grade_due)
         );
+        if (1 !== $written) {
+            // Submission is durable. The scheduled worker can finish grading.
+            return array('attempt_id' => $attempt_id, 'show_results' => 0, 'grading_pending' => true);
+        }
 
         $response = array(
             'attempt_id' => $attempt_id,
@@ -133,13 +131,10 @@ class Olama_Exam_Grader
             'show_correct_answers' => ($attempt->exam_type === 'acceptance' || $attempt->exam_type === 'student_acceptance') ? 0 : ($exam ? intval($exam->show_correct_answers) : 0),
         );
 
-        // Debug log for production investigation
-        error_log("Olama Exam Debug: Grade Attempt " . $attempt_id . " - show_results DB value: " . ($exam ? $exam->show_results : 'no exam') . " - Final Response show_results: " . $response['show_results']);
 
         // Security: If show_results is not explicitly 1, strip sensitive result data from the response
         // EXCEPTION: Allow previews (teacher/admin simulation) to see results regardless of settings.
         if (intval($response['show_results']) !== 1 && intval($attempt->is_preview) !== 1) {
-            error_log("Olama Exam Debug: Hiding results for attempt " . $attempt_id . " (show_results=" . $response['show_results'] . ")");
             return array(
                 'attempt_id'   => $attempt_id,
                 'show_results' => 0,
