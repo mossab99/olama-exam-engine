@@ -8,58 +8,56 @@ if (!defined('ABSPATH'))
 
 global $wpdb;
 
-// School attempts use SIS student UIDs, rather than WordPress user IDs.
-$all_attempts = $wpdb->get_results(
-    "SELECT a.id as attempt_id, a.exam_id, a.student_uid, a.score, a.max_score,
-            a.percentage, a.result, a.submitted_at,
-            a.questions_snapshot_json, a.answers_json,
-            e.title as exam_title,
-            COALESCE(NULLIF(st.student_name, ''), NULLIF(p.student_name, ''), a.student_uid) as student_name
-     FROM {$wpdb->prefix}olama_exam_attempts a
-     JOIN {$wpdb->prefix}olama_exam_exams e ON a.exam_id = e.id
-     LEFT JOIN {$wpdb->prefix}olama_students st ON a.student_uid = st.student_uid
-     LEFT JOIN {$wpdb->prefix}olama_exam_placement_info p ON a.id = p.attempt_id AND e.is_placement = 1
-     WHERE a.submitted_at IS NOT NULL AND a.exam_type = 'school' AND a.is_preview = 0
-     ORDER BY a.submitted_at DESC"
-);
-
-// Filter to attempts that have essay responses
-$pending_attempts = array();
-foreach ($all_attempts as $pa) {
-    if (!Olama_Exam_Ajax::can_teacher_access_exam($pa->exam_id)) {
-        continue;
-    }
-    $snapshot = json_decode($pa->questions_snapshot_json, true) ?: array();
-    $answers = json_decode($pa->answers_json, true) ?: array();
-    $has_essay = false;
-    $has_ungraded = false;
-
-    foreach ($snapshot as $q) {
-        if (($q['type'] ?? '') === 'essay' && Olama_Exam_Grader::has_answer($answers[$q['question_id']] ?? null)) {
-            $has_essay = true;
-            $graded = $wpdb->get_var($wpdb->prepare(
-                "SELECT id FROM {$wpdb->prefix}olama_exam_essay_grades WHERE attempt_id = %d AND question_id = %d",
-                $pa->attempt_id,
-                $q['question_id']
-            ));
-            if (!$graded) {
-                $has_ungraded = true;
-            }
-        }
-    }
-
-    if ($has_essay) {
-        $pa->has_ungraded_essays = $has_ungraded;
-        $pending_attempts[] = $pa;
-    }
-}
-
-// Check if grading a specific attempt
 $grading_attempt_id = intval($_GET['grade_attempt'] ?? 0);
+$pending_attempts = array();
 $grading_attempt = null;
 $essay_questions = array();
 
-if ($grading_attempt_id) {
+if (!$grading_attempt_id) {
+    // Avoid loading the entire school history when opening one submission.
+    $all_attempts = $wpdb->get_results(
+        "SELECT a.id as attempt_id, a.exam_id, a.student_uid, a.score, a.max_score,
+                a.percentage, a.result, a.submitted_at, a.questions_snapshot_json, a.answers_json,
+                e.title as exam_title,
+                COALESCE(NULLIF(st.student_name, ''), NULLIF(p.student_name, ''), a.student_uid) as student_name
+         FROM {$wpdb->prefix}olama_exam_attempts a
+         JOIN {$wpdb->prefix}olama_exam_exams e ON a.exam_id = e.id
+         LEFT JOIN {$wpdb->prefix}olama_students st ON a.student_uid = st.student_uid
+         LEFT JOIN {$wpdb->prefix}olama_exam_placement_info p ON a.id = p.attempt_id AND e.is_placement = 1
+         WHERE a.submitted_at IS NOT NULL AND a.exam_type = 'school' AND a.is_preview = 0
+         ORDER BY a.submitted_at DESC"
+    );
+    $access = array();
+    $ungraded = array();
+    foreach ($all_attempts as $pa) {
+        if (!isset($access[$pa->exam_id])) {
+            $access[$pa->exam_id] = Olama_Exam_Ajax::can_teacher_access_exam($pa->exam_id);
+        }
+        if (!$access[$pa->exam_id]) {
+            continue;
+        }
+        $snapshot = json_decode($pa->questions_snapshot_json, true) ?: array();
+        $answers = json_decode($pa->answers_json ?? '', true) ?: array();
+        unset($pa->questions_snapshot_json, $pa->answers_json);
+        foreach ($snapshot as $q) {
+            if (($q['type'] ?? '') === 'essay' && Olama_Exam_Grader::has_answer($answers[$q['question_id']] ?? null)) {
+                $ungraded[$pa->attempt_id][$q['question_id']] = true;
+                $pending_attempts[$pa->attempt_id] = $pa;
+            }
+        }
+    }
+    unset($all_attempts);
+    foreach (array_chunk(array_keys($ungraded), 250) as $ids) {
+        $in = implode(',', array_map('intval', $ids));
+        $grades = $wpdb->get_results("SELECT attempt_id, question_id FROM {$wpdb->prefix}olama_exam_essay_grades WHERE attempt_id IN ($in)");
+        foreach ($grades as $grade) {
+            unset($ungraded[$grade->attempt_id][$grade->question_id]);
+        }
+    }
+    foreach ($pending_attempts as $pa) {
+        $pa->has_ungraded_essays = !empty($ungraded[$pa->attempt_id]);
+    }
+} else {
     $grading_attempt = $wpdb->get_row($wpdb->prepare(
         "SELECT a.*, e.title as exam_title,
                 COALESCE(NULLIF(st.student_name, ''), NULLIF(p.student_name, ''), a.student_uid) as student_name
@@ -78,15 +76,14 @@ if ($grading_attempt_id) {
         $snapshot = json_decode($grading_attempt->questions_snapshot_json, true) ?: array();
         $answers = json_decode($grading_attempt->answers_json, true) ?: array();
 
+        $grades = $wpdb->get_results($wpdb->prepare(
+            "SELECT * FROM {$wpdb->prefix}olama_exam_essay_grades WHERE attempt_id = %d", $grading_attempt_id
+        ));
+        $grades = array_column($grades, null, 'question_id');
         foreach ($snapshot as $idx => $q) {
             if ($q['type'] === 'essay' && Olama_Exam_Grader::has_answer($answers[$q['question_id']] ?? null)) {
                 $q_id = $q['question_id'];
-                $existing_grade = $wpdb->get_row($wpdb->prepare(
-                    "SELECT * FROM {$wpdb->prefix}olama_exam_essay_grades 
-                     WHERE attempt_id = %d AND question_id = %d",
-                    $grading_attempt_id,
-                    $q_id
-                ));
+                $existing_grade = $grades[$q_id] ?? null;
 
                 $essay_questions[] = array(
                     'index' => $idx + 1,

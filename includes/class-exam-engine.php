@@ -205,6 +205,10 @@ class Olama_Exam_Engine
             return new WP_Error('db_error', 'Failed to create student attempt. Database error: ' . $wpdb->last_error);
         }
 
+        if (class_exists('Olama_Exam_Audit') && !$is_preview) {
+            Olama_Exam_Audit::record('started', (object) array('id' => $attempt_id, 'exam_id' => $exam_id, 'exam_type' => $type));
+        }
+
         // Return data for frontend (WITHOUT correct answers)
         $display_questions = self::strip_correct_answers($snapshot);
 
@@ -359,14 +363,22 @@ class Olama_Exam_Engine
     {
         global $wpdb;
         $rows = $wpdb->get_results($wpdb->prepare(
-            "SELECT id, grade_due FROM {$wpdb->prefix}olama_exam_attempts WHERE grade_due <= %s AND submitted_at IS NOT NULL ORDER BY grade_due LIMIT 10",
+            "SELECT id, exam_id, exam_type, is_preview, grade_due FROM {$wpdb->prefix}olama_exam_attempts WHERE grade_due <= %s AND submitted_at IS NOT NULL ORDER BY grade_due, id LIMIT 10",
             current_time('mysql')
         ));
         foreach ($rows as $row) {
             // Lease the retry so concurrent cron workers cannot both claim it.
             $next = gmdate('Y-m-d H:i:s', current_time('timestamp') + 300);
             if (1 === self::update_attempt(array('grade_due' => $next), array('id' => $row->id, 'grade_due' => $row->grade_due))) {
-                Olama_Exam_Grader::grade($row->id);
+                try {
+                    $done = Olama_Exam_Grader::recover_attempt($row->id, $next);
+                } catch (Throwable $error) {
+                    // The lease expires automatically. Continue with the rest of this batch.
+                    $done = false;
+                }
+                if (class_exists('Olama_Exam_Audit') && !$row->is_preview) {
+                    Olama_Exam_Audit::record($done ? 'grade_recovered' : 'recovery_deferred', $row);
+                }
             }
         }
     }
@@ -378,7 +390,7 @@ class Olama_Exam_Engine
     {
         global $wpdb;
         $attempt = $wpdb->get_row($wpdb->prepare(
-            "SELECT exam_id, exam_type, started_at, submitted_at, submit_type, save_token, questions_snapshot_json FROM {$wpdb->prefix}olama_exam_attempts WHERE id = %d",
+            "SELECT id, exam_id, exam_type, is_preview, started_at, submitted_at, submit_type, save_token, questions_snapshot_json FROM {$wpdb->prefix}olama_exam_attempts WHERE id = %d",
             $attempt_id
         ));
         if (!$attempt) {
@@ -441,10 +453,20 @@ class Olama_Exam_Engine
             return new WP_Error('submit_failed', 'Submission could not be confirmed. Check the attempt status and other tabs.');
         }
 
-        // Grade the attempt
-        $results = Olama_Exam_Grader::grade($attempt_id);
+        if (class_exists('Olama_Exam_Audit') && !$attempt->is_preview) {
+            Olama_Exam_Audit::record($expired ? 'timed_out' : 'submitted', $attempt);
+        }
+        // The submission is already durable. Return a receipt even if grading throws.
+        try {
+            $results = Olama_Exam_Grader::grade($attempt_id);
+        } catch (Throwable $error) {
+            $results = new WP_Error('grading_interrupted', 'Grading interrupted.');
+        }
 
-        if (is_wp_error($results)) {
+        if (is_wp_error($results) || !empty($results['grading_pending'])) {
+            if (class_exists('Olama_Exam_Audit') && !$attempt->is_preview) {
+                Olama_Exam_Audit::record('grading_deferred', $attempt);
+            }
             return array('attempt_id' => $attempt_id, 'show_results' => 0, 'grading_pending' => true);
         }
         return $results;

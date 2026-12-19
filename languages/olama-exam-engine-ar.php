@@ -8,6 +8,26 @@ if (!defined('ABSPATH')) {
 }
 
 return array(
+    'Exam audit log' => 'سجل تدقيق الاختبارات',
+    'Attempt started' => 'بدء المحاولة',
+    'Attempt submitted' => 'تسليم المحاولة',
+    'Time expired' => 'انتهاء وقت المحاولة',
+    'Grading deferred' => 'تأجيل التصحيح',
+    'Grade recovered' => 'استعادة الدرجة',
+    'Recovery deferred' => 'تأجيل استعادة الدرجة',
+    'Essay graded' => 'تصحيح سؤال مقالي',
+    'Exam status changed' => 'تغيير حالة الاختبار',
+    'Could not read exam history.' => 'تعذرت قراءة سجل الاختبارات.',
+    'Time' => 'الوقت',
+    'Event' => 'الحدث',
+    'User ID' => 'معرّف المستخدم',
+    'Attempt ID' => 'معرّف المحاولة',
+    'Question ID' => 'معرّف السؤال',
+    'Previous value' => 'القيمة السابقة',
+    'New value' => 'القيمة الجديدة',
+    'Filter' => 'تصفية',
+    'Previous' => 'السابق',
+    'Next' => 'التالي',
     // ── General ──
     'Exam Engine' => 'محرك الاختبارات',
     'Question Bank' => 'بنك الأسئلة',

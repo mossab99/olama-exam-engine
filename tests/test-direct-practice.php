@@ -36,7 +36,15 @@ class Practice_DB extends Lifecycle_DB {
             INSERT INTO wp_olama_students VALUES ('S1','Student');");
         $this->db->sqliteCreateFunction('FIELD', function($value, ...$ids) { return array_search($value, $ids) + 1; });
     }
-    public function get_row($sql) { return $this->db->query($sql)->fetch(PDO::FETCH_OBJ) ?: null; }
+    public function get_results($sql) {
+        $this->last_error = '';
+        return parent::get_results($sql);
+    }
+    public function get_row($sql) {
+        $this->last_error = '';
+        // SQLite uses database-level locking and has no SELECT FOR UPDATE.
+        return $this->db->query(preg_replace('/ FOR UPDATE$/', '', $sql))->fetch(PDO::FETCH_OBJ) ?: null;
+    }
     public function get_var($sql) { return $this->db->query($sql)->fetchColumn(); }
     public function insert($table, $fields) {
         $names = implode(',', array_keys($fields));

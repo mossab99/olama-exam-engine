@@ -22,6 +22,7 @@ class Olama_Exam_Ajax {
 class Essay_View_DB {
     public $prefix = 'wp_';
     public $db;
+    public $reads = 0;
     public function __construct() {
         $this->db = new PDO('sqlite::memory:');
         $this->db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
@@ -53,9 +54,9 @@ class Essay_View_DB {
         $index = 0;
         return preg_replace_callback('/%d/', function() use ($args, &$index) { return (string) (int) $args[$index++]; }, $sql);
     }
-    public function get_results($sql) { return $this->db->query($sql)->fetchAll(PDO::FETCH_OBJ); }
-    public function get_row($sql) { return $this->db->query($sql)->fetch(PDO::FETCH_OBJ) ?: null; }
-    public function get_var($sql) { return $this->db->query($sql)->fetchColumn(); }
+    public function get_results($sql) { $this->reads++; return $this->db->query($sql)->fetchAll(PDO::FETCH_OBJ); }
+    public function get_row($sql) { $this->reads++; return $this->db->query($sql)->fetch(PDO::FETCH_OBJ) ?: null; }
+    public function get_var($sql) { $this->reads++; return $this->db->query($sql)->fetchColumn(); }
 }
 $wpdb = new Essay_View_DB();
 function render_essay_view($attempt_id = 0) {
@@ -70,7 +71,12 @@ function render_essay_view($attempt_id = 0) {
 function check_essay_view($condition, $message) {
     if (!$condition) { fwrite(STDERR, $message . "\n"); exit(1); }
 }
+$wpdb->db->exec("INSERT INTO wp_olama_exam_essay_grades VALUES (1, 1, 101, 3, 'Existing comment')");
 $list = render_essay_view();
+check_essay_view($wpdb->reads === 2, 'List must batch essay statuses instead of reading each question separately.');
+$wpdb->reads = 0;
+$marked = render_essay_view(1);
+check_essay_view($wpdb->reads === 2 && strpos($marked, 'Existing comment') !== false, 'Detail must load just the attempt and its grades.');
 foreach (array('School Student', 'Placement Student', 'MISSING-UID') as $name) {
     check_essay_view(strpos($list, $name) !== false, 'Missing student identity: ' . $name);
 }

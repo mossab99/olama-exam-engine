@@ -20,6 +20,7 @@ class Olama_Exam_DB
             'olama_exam_exams',
             'olama_exam_attempts',
             'olama_exam_essay_grades',
+            'olama_exam_audit',
             'olama_exam_placement_info'
         );
     }
@@ -278,6 +279,21 @@ class Olama_Exam_DB
           KEY idx_test_id (test_id)
         ) $charset;";
 
+        dbDelta("CREATE TABLE {$wpdb->prefix}olama_exam_audit (
+            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            occurred_at DATETIME NOT NULL,
+            actor_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+            event_name VARCHAR(40) NOT NULL,
+            exam_type VARCHAR(20) NOT NULL,
+            exam_id BIGINT UNSIGNED NOT NULL,
+            attempt_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+            question_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+            old_value VARCHAR(32) NULL,
+            new_value VARCHAR(32) NULL,
+            PRIMARY KEY  (id),
+            KEY idx_attempt_history (attempt_id,id),
+            KEY idx_exam_history (exam_type,exam_id,id)
+        ) $charset;");
         dbDelta($sql_categories);
         dbDelta($sql_questions);
         dbDelta($sql_exams);
@@ -477,6 +493,7 @@ class Olama_Exam_DB
     {
         global $wpdb;
         $tables = array(
+            "{$wpdb->prefix}olama_exam_audit",
             "{$wpdb->prefix}olama_exam_essay_grades",
             "{$wpdb->prefix}olama_exam_attempts",
             "{$wpdb->prefix}olama_exam_exams",

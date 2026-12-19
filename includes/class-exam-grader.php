@@ -10,6 +10,20 @@ if (!defined('ABSPATH')) {
 
 class Olama_Exam_Grader
 {
+    private static function read_snapshot($attempt)
+    {
+        $snapshot = json_decode($attempt->questions_snapshot_json ?? '', true);
+        if (!is_array($snapshot) || !$snapshot) {
+            return null;
+        }
+        foreach ($snapshot as $question) {
+            if (!isset($question['question_id'], $question['type']) || !is_scalar($question['question_id']) || !is_string($question['type'])) {
+                return null;
+            }
+        }
+        return $snapshot;
+    }
+
     /**
      * Grade an entire attempt
      */
@@ -21,12 +35,15 @@ class Olama_Exam_Grader
             $attempt_id
         ));
 
-        if (!$attempt) {
-            return new WP_Error('not_found', 'Attempt not found.');
+        if (!$attempt || !$attempt->submitted_at || !$attempt->grade_due) {
+            return new WP_Error('not_pending', 'This attempt is not awaiting automatic grading.');
         }
 
-        $snapshot = json_decode($attempt->questions_snapshot_json, true) ?: array();
-        $answers = json_decode($attempt->answers_json, true) ?: array();
+        $snapshot = self::read_snapshot($attempt);
+        $answers = json_decode($attempt->answers_json ?? '{}', true);
+        if (!$snapshot || !is_array($answers)) {
+            return new WP_Error('grading_read_failed', 'Could not read the submitted attempt.');
+        }
 
         $total_score = 0;
         $max_score = 0;
@@ -354,8 +371,33 @@ class Olama_Exam_Grader
     public static function grade_essay($attempt_id, $question_id, $score, $comment)
     {
         global $wpdb;
+        if ($wpdb->query('BEGIN') === false) {
+            return new WP_Error('grading_start_failed', 'Could not start grading. Please retry.');
+        }
+        $committed = false;
+        try {
+            $result = self::save_essay($attempt_id, $question_id, $score, $comment);
+            if (is_wp_error($result)) {
+                return $result;
+            }
+            $committed = $wpdb->query('COMMIT') !== false;
+            if (!$committed) {
+                return new WP_Error('grading_commit_failed', 'Could not confirm grading. Please retry.');
+            }
+            return $result;
+        } finally {
+            if (!$committed) {
+                $wpdb->query('ROLLBACK');
+            }
+        }
+    }
+
+    private static function save_essay($attempt_id, $question_id, $score, $comment)
+    {
+        // Serialize teachers editing different questions of the same attempt.
+        global $wpdb;
         $attempt = $wpdb->get_row($wpdb->prepare(
-            "SELECT * FROM {$wpdb->prefix}olama_exam_attempts WHERE id = %d",
+            "SELECT * FROM {$wpdb->prefix}olama_exam_attempts WHERE id = %d FOR UPDATE",
             $attempt_id
         ));
         if (!$attempt) {
@@ -377,7 +419,7 @@ class Olama_Exam_Grader
 
         // Insert or update essay grade
         $existing = $wpdb->get_row($wpdb->prepare(
-            "SELECT id FROM {$wpdb->prefix}olama_exam_essay_grades 
+            "SELECT id, score FROM {$wpdb->prefix}olama_exam_essay_grades
              WHERE attempt_id = %d AND question_id = %d",
             $attempt_id,
             $question_id
@@ -403,10 +445,20 @@ class Olama_Exam_Grader
             return new WP_Error('essay_save_failed', 'Could not save the essay grade. Please retry.');
         }
 
-        // Recalculate total score
         $result = self::calculate_attempt_result($attempt, $answers);
+        if (is_wp_error($result)) {
+            return $result;
+        }
+        // Invalidate any outstanding automatic grading lease.
+        $result['grade_due'] = null;
         if ($wpdb->update("{$wpdb->prefix}olama_exam_attempts", $result, array('id' => $attempt_id)) === false) {
             return new WP_Error('grading_update_failed', 'Could not update the exam result.');
+        }
+        unset($result['grade_due']);
+        if (class_exists('Olama_Exam_Audit') && !$attempt->is_preview) {
+            if (!Olama_Exam_Audit::record('essay_graded', $attempt, $question_id, $existing->score ?? null, (float) $score)) {
+                return new WP_Error('audit_failed', 'Could not record the grade change. Please retry.');
+            }
         }
         return $result;
     }
@@ -437,6 +489,9 @@ class Olama_Exam_Grader
             $last_id = $attempt->id;
             $answers = json_decode($attempt->answers_json ?? '', true) ?: array();
             $result = self::calculate_attempt_result($attempt, $answers, $attempt->passing_grade ?? 50);
+            if (is_wp_error($result)) {
+                return $result;
+            }
             if ($result === null) {
                 continue;
             }
@@ -461,6 +516,25 @@ class Olama_Exam_Grader
         return array('updated' => $updated, 'next_id' => count($attempts) === 100 ? (int) $last_id : 0);
     }
 
+    // Rebuild from persisted answers AND any teacher marks, without generating a student response.
+    public static function recover_attempt($attempt_id, $lease)
+    {
+        $attempt = Olama_Exam_Engine::get_attempt($attempt_id);
+        if (!$lease || is_wp_error($attempt) || !$attempt->submitted_at || $attempt->grade_due !== $lease) {
+            return false;
+        }
+        $answers = json_decode($attempt->answers_json ?? '{}', true);
+        if (!is_array($answers)) {
+            return false;
+        }
+        $result = self::calculate_attempt_result($attempt, $answers);
+        if (is_wp_error($result)) {
+            return false;
+        }
+        $result['grade_due'] = null;
+        return 1 === Olama_Exam_Engine::update_attempt($result, array('id' => $attempt_id, 'grade_due' => $lease));
+    }
+
     /**
      * Calculate totals using saved essay grades. A supplied passing grade limits
      * recalculation to attempts with unanswered questions.
@@ -469,7 +543,14 @@ class Olama_Exam_Grader
     {
         global $wpdb;
         $attempt_id = $attempt->id;
-        $snapshot = json_decode($attempt->questions_snapshot_json ?? '', true) ?: array();
+        $snapshot = self::read_snapshot($attempt);
+        if (!$snapshot) {
+            // Historical imports without snapshots are outside the unanswered-question migration.
+            if ($bulk_passing_grade !== null) {
+                return null;
+            }
+            return new WP_Error('grading_read_failed', 'Could not read the submitted questions.');
+        }
 
         if ($bulk_passing_grade !== null) {
             $has_unanswered = false;
@@ -487,6 +568,7 @@ class Olama_Exam_Grader
         $total_score = 0;
         $max_score = 0;
         $pending_essays = 0;
+        $essay_scores = null;
 
         foreach ($snapshot as $question) {
             $q_id = $question['question_id'];
@@ -500,14 +582,18 @@ class Olama_Exam_Grader
             }
 
             if ($type === 'essay') {
-                $essay_grade = $wpdb->get_row($wpdb->prepare(
-                    "SELECT score FROM {$wpdb->prefix}olama_exam_essay_grades 
-                     WHERE attempt_id = %d AND question_id = %d",
-                    $attempt_id,
-                    $q_id
-                ));
-                if ($essay_grade) {
-                    $total_score += floatval($essay_grade->score);
+                if ($essay_scores === null) {
+                    $rows = $wpdb->get_results($wpdb->prepare(
+                        "SELECT question_id, score FROM {$wpdb->prefix}olama_exam_essay_grades WHERE attempt_id = %d",
+                        $attempt_id
+                    ));
+                    if (!is_array($rows) || !empty($wpdb->last_error)) {
+                        return new WP_Error('grading_read_failed', 'Could not load essay grades.');
+                    }
+                    $essay_scores = array_column($rows, 'score', 'question_id');
+                }
+                if (isset($essay_scores[$q_id])) {
+                    $total_score += (float) $essay_scores[$q_id];
                 } else {
                     $pending_essays++;
                 }

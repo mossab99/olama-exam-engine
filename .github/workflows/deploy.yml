@@ -1,12 +1,39 @@
 name: Deploy Olama Exam Engine Plugin
 
 on:
+  pull_request:
+    branches: [main]
   push:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: mbstring, pdo_sqlite, dom, zip
+          coverage: none
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check syntax and run regression tests
+        run: |
+          set -euo pipefail
+          git ls-files -z '*.php' | xargs -0 -n1 php -l
+          for test in tests/test-*.php; do php "$test"; done
+          for test in tests/test-*.js; do node "$test"; done
+
   deploy:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    concurrency: olama-exam-production
     runs-on: ubuntu-latest
 
     steps:
@@ -32,14 +59,16 @@ jobs:
             if [ ! -d "$PLUGIN_DIR" ]; then
               echo "Plugin not found. Cloning repository..."
               cd "$BASE_DIR"
-              git clone "$REPO_URL"
-            else
-              echo "Plugin exists. Updating..."
-              cd "$PLUGIN_DIR"
-              git fetch origin
-              git reset --hard origin/main
-              git clean -fd
+              git clone --no-checkout "$REPO_URL"
             fi
+            cd "$PLUGIN_DIR"
+            git fetch origin
+            if [ "$(git rev-parse origin/main)" != "${{ github.sha }}" ]; then
+              echo "Main changed since testing. Skipping stale deployment."
+              exit 0
+            fi
+            git reset --hard "${{ github.sha }}"
+            git clean -fd
 
             chown -R www-data:www-data "$PLUGIN_DIR"
             find "$PLUGIN_DIR" -type d -exec chmod 755 {} \;

@@ -609,6 +609,9 @@ class Olama_Exam_Manager
         if ($updated === false) {
             return new WP_Error('db_error', 'تعذر تغيير حالة الاختبار.');
         }
+        if ($updated && class_exists('Olama_Exam_Audit')) {
+            Olama_Exam_Audit::record('status_changed', (object) array('exam_id' => $id, 'exam_type' => 'school'), 0, $current, $new_status);
+        }
         return true;
     }
 

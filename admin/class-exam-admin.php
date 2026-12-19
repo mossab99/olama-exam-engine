@@ -81,6 +81,9 @@ class Olama_Exam_Admin
             array($this, 'render_question_bank')
         );
 
+        add_submenu_page('olama-exam', olama_exam_translate('Exam audit log'), olama_exam_translate('Exam audit log'),
+            'manage_options', 'olama-exam-audit', array('Olama_Exam_Audit', 'render'));
+
         // Categories submenu removed.
 
         // Submenu: Import Questions (GIFT) - Hidden (called from QB)
