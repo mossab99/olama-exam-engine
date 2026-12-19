@@ -1,5 +1,5 @@
 <?php
-/** Run with: php tests/test-subject-source.php (requires pdo_sqlite and sibling olama-school). */
+/** Run with: php tests/test-subject-source.php (requires pdo_sqlite). */
 define('ABSPATH', __DIR__);
 function check_ajax_referer(...$args) { return true; }
 function is_user_logged_in() { return true; }
@@ -54,7 +54,8 @@ class Subject_Source_DB {
     }
     public function get_results($sql) { return $this->db->query($sql)->fetchAll(PDO::FETCH_OBJ); }
 }
-require dirname(__DIR__, 2) . '/olama-school/includes/class-subject.php';
+$school_source = dirname(__DIR__, 2) . '/olama-school/includes/class-subject.php';
+require is_file($school_source) ? $school_source : __DIR__ . '/fixtures/school-subject-source.php';
 require dirname(__DIR__) . '/includes/class-exam-ajax.php';
 $wpdb = new Subject_Source_DB();
 foreach (array(
@@ -64,7 +65,10 @@ foreach (array(
     array(array('grade_id'=>0, 'question_bank'=>1), array()),
 ) as $case) {
     $_POST = $case[0];
-    try { Olama_Exam_Ajax::handle_get_subjects_by_grade(); }
+    try {
+        Olama_Exam_Ajax::handle_get_subjects_by_grade();
+        throw new Exception('Expected an AJAX subject response.');
+    }
     catch (Subject_Response $response) {
         if (array_column($response->subjects, 'id') !== $case[1]) {
             throw new Exception('Unexpected subject IDs: ' . json_encode($response->subjects));
