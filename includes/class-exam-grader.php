@@ -146,6 +146,12 @@ class Olama_Exam_Grader
         // Ensure show_results is an explicit integer 1
         $response['show_results'] = 1;
 
+        if ($response['show_correct_answers'] !== 1) {
+            foreach ($response['details'] as $index => $detail) {
+                unset($response['details'][$index]['correct_answer'], $response['details'][$index]['explanation']);
+            }
+        }
+
         return $response;
     }
 
@@ -163,12 +169,48 @@ class Olama_Exam_Grader
         return is_scalar($answer) && (!is_string($answer) || trim($answer) !== '');
     }
 
+    // Also used when grading older attempts that predate input validation.
+    public static function valid_answer($type, $answer, $display = array())
+    {
+        if ($answer === null || $answer === '') {
+            return true;
+        }
+        switch ($type) {
+            case 'mcq':
+                if (!is_int($answer) && !(is_string($answer) && preg_match('/^(0|[1-9][0-9]*)$/D', $answer))) {
+                    return false;
+                }
+                return $answer >= 0 && (!isset($display['choices']) || isset($display['choices'][$answer]));
+            case 'tf':
+                return is_scalar($answer) && filter_var($answer, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) !== null;
+            case 'fill_blank':
+                if (is_scalar($answer)) {
+                    return true;
+                }
+                // Multiple blanks use the same flat list as matching and ordering.
+            case 'matching':
+            case 'ordering':
+                if (!is_array($answer)) {
+                    return false;
+                }
+                $index = 0;
+                foreach ($answer as $key => $value) {
+                    if ($key !== $index++ || !is_scalar($value)) {
+                        return false;
+                    }
+                }
+                return true;
+            default:
+                return is_scalar($answer);
+        }
+    }
+
     /**
      * Grade a single question
      */
     public static function grade_question($type, $student_answer, $correct_data, $max_points)
     {
-        if (!self::has_answer($student_answer)) {
+        if (!self::has_answer($student_answer) || !self::valid_answer($type, $student_answer)) {
             return 0;
         }
 
@@ -195,8 +237,7 @@ class Olama_Exam_Grader
      */
     private static function grade_mcq($answer, $correct, $points)
     {
-        $correct_idx = $correct['correct'] ?? 0;
-        return (intval($answer) === intval($correct_idx)) ? $points : 0;
+        return isset($correct['correct']) && (string) $answer === (string) $correct['correct'] ? $points : 0;
     }
 
     /**
@@ -320,6 +361,15 @@ class Olama_Exam_Grader
         if (!$attempt) {
             return new WP_Error('not_found', 'Attempt not found.');
         }
+        $snapshot = json_decode($attempt->questions_snapshot_json, true) ?: array();
+        $question = array_column($snapshot, null, 'question_id')[$question_id] ?? null;
+        if (!$attempt->submitted_at || !$question || $question['type'] !== 'essay') {
+            return new WP_Error('invalid_essay', 'Select an essay from a submitted attempt.');
+        }
+        $maximum = (float) ($question['points'] ?? 1);
+        if (!is_numeric($score) || !is_finite((float) $score) || $score < 0 || $score > $maximum) {
+            return new WP_Error('invalid_score', 'Enter a score between zero and the marks allocated to this essay.');
+        }
         $answers = json_decode($attempt->answers_json, true) ?: array();
         if (!self::has_answer($answers[$question_id] ?? null)) {
             return new WP_Error('unanswered', 'Unanswered questions receive zero marks.');
@@ -337,16 +387,20 @@ class Olama_Exam_Grader
             'attempt_id' => $attempt_id,
             'question_id' => $question_id,
             'score' => floatval($score),
-            'max_score' => 1, // default, will be overridden
+            'max_score' => $maximum,
             'teacher_comment' => sanitize_textarea_field($comment),
             'graded_by' => get_current_user_id(),
             'graded_at' => current_time('mysql'),
         );
 
         if ($existing) {
-            $wpdb->update("{$wpdb->prefix}olama_exam_essay_grades", $data, array('id' => $existing->id));
+            $written = $wpdb->update("{$wpdb->prefix}olama_exam_essay_grades", $data, array('id' => $existing->id));
         } else {
-            $wpdb->insert("{$wpdb->prefix}olama_exam_essay_grades", $data);
+            $written = $wpdb->insert("{$wpdb->prefix}olama_exam_essay_grades", $data);
+        }
+
+        if ($written === false) {
+            return new WP_Error('essay_save_failed', 'Could not save the essay grade. Please retry.');
         }
 
         // Recalculate total score

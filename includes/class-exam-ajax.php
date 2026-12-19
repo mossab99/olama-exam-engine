@@ -1604,7 +1604,7 @@ class Olama_Exam_Ajax
 
         $attempt_id = intval($_POST['attempt_id'] ?? 0);
         $question_id = intval($_POST['question_id'] ?? 0);
-        $score = floatval($_POST['score'] ?? 0);
+        $score = $_POST['score'] ?? null;
         $comment = sanitize_textarea_field($_POST['comment'] ?? '');
 
         $result = Olama_Exam_Grader::grade_essay($attempt_id, $question_id, $score, $comment);

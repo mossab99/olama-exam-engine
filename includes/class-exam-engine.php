@@ -265,10 +265,72 @@ class Olama_Exam_Engine
         }
     }
 
+    private static function attempt_exam($attempt)
+    {
+        $exam = null;
+        if ($attempt->exam_type === 'acceptance') {
+            if (class_exists('OEE_Acceptance_Tests')) {
+                $exam = OEE_Acceptance_Tests::get($attempt->exam_id);
+                if ($exam) {
+                    $exam->duration_minutes = $exam->duration_min;
+                }
+            }
+        } elseif ($attempt->exam_type === 'student_acceptance') {
+            if (class_exists('OEE_Student_Tests')) {
+                $exam = OEE_Student_Tests::get($attempt->exam_id);
+                if ($exam) {
+                    $exam->duration_minutes = $exam->duration_min;
+                }
+            }
+        } else {
+            $exam = Olama_Exam_Manager::get_exam($attempt->exam_id);
+        }
+        return $exam;
+    }
+
+    private static function expired($attempt, $exam)
+    {
+        // Preserve the 30-second transport grace period for timed exams.
+        return !Olama_Exam_Manager::is_direct($exam)
+            && current_time('timestamp') > strtotime($attempt->started_at) + $exam->duration_minutes * 60 + 30;
+    }
+
+    private static function valid_answers($attempt, $json)
+    {
+        $answers = is_string($json) ? json_decode($json, true) : null;
+        if (!is_array($answers)) {
+            return false;
+        }
+        $snapshot = json_decode($attempt->questions_snapshot_json, true);
+        if (!is_array($snapshot)) {
+            return false;
+        }
+        unset($answers['__flags']);
+        foreach ($snapshot as $question) {
+            $id = $question['question_id'];
+            if (!Olama_Exam_Grader::valid_answer($question['type'], $answers[$id] ?? null, $question['answers'] ?? array())) {
+                return false;
+            }
+            unset($answers[$id]);
+        }
+        return !$answers;
+    }
+
     public static function autosave($attempt_id, $answers_json, $base = '', $token = '')
     {
         global $wpdb;
-        if (!is_string($answers_json) || !is_array(json_decode($answers_json, true))) {
+        $attempt = self::get_attempt($attempt_id);
+        if (is_wp_error($attempt)) {
+            return $attempt;
+        }
+        $exam = self::attempt_exam($attempt);
+        if (!$exam) {
+            return new WP_Error('not_found', 'Exam not found.');
+        }
+        if (self::expired($attempt, $exam)) {
+            return new WP_Error('time_expired', 'Time has expired. Only previously saved answers will count.');
+        }
+        if (!self::valid_answers($attempt, $answers_json)) {
             return new WP_Error('invalid_answers', 'Invalid answer format.');
         }
         if (($token !== '' || $base !== '') && (!preg_match('/^[a-f0-9]{32}$/D', $token) || $token === $base)) {
@@ -316,7 +378,7 @@ class Olama_Exam_Engine
     {
         global $wpdb;
         $attempt = $wpdb->get_row($wpdb->prepare(
-            "SELECT exam_id, exam_type, started_at, submitted_at, save_token FROM {$wpdb->prefix}olama_exam_attempts WHERE id = %d",
+            "SELECT exam_id, exam_type, started_at, submitted_at, submit_type, save_token, questions_snapshot_json FROM {$wpdb->prefix}olama_exam_attempts WHERE id = %d",
             $attempt_id
         ));
         if (!$attempt) {
@@ -327,7 +389,7 @@ class Olama_Exam_Engine
             $stored = $wpdb->get_var($wpdb->prepare(
                 "SELECT answers_json FROM {$wpdb->prefix}olama_exam_attempts WHERE id = %d", $attempt_id
             ));
-            if ($stored === $final_answers) {
+            if ($stored === $final_answers || $attempt->submit_type === 'auto_timeout') {
                 return array('attempt_id' => $attempt_id, 'show_results' => 0, 'already_received' => true);
             }
         }
@@ -335,39 +397,22 @@ class Olama_Exam_Engine
             return new WP_Error('already_submitted', olama_exam_translate('This attempt has already been submitted.'));
         }
 
-        // Server-side time check with 30-second grace period
-        $exam = null;
-        if ($attempt->exam_type === 'acceptance') {
-            if (class_exists('OEE_Acceptance_Tests')) {
-                $exam = OEE_Acceptance_Tests::get($attempt->exam_id);
-                if ($exam) {
-                    $exam->duration_minutes = $exam->duration_min;
-                }
-            }
-        } elseif ($attempt->exam_type === 'student_acceptance') {
-            if (class_exists('OEE_Student_Tests')) {
-                $exam = OEE_Student_Tests::get($attempt->exam_id);
-                if ($exam) {
-                    $exam->duration_minutes = $exam->duration_min;
-                }
-            }
-        } else {
-            $exam = Olama_Exam_Manager::get_exam($attempt->exam_id);
+        $exam = self::attempt_exam($attempt);
+        if (!$exam) {
+            return new WP_Error('not_found', 'Exam not found.');
         }
-        $started = strtotime($attempt->started_at);
-        $now = current_time('timestamp');
-        $elapsed_seconds = $now - $started;
-        $allowed_seconds = ($exam->duration_minutes * 60) + 30; // 30s grace
-
-        $submit_type = 'manual';
-        if (!Olama_Exam_Manager::is_direct($exam) && $elapsed_seconds > $allowed_seconds) {
-            $submit_type = 'auto_timeout';
+        $expired = self::expired($attempt, $exam);
+        $submit_type = $expired ? 'auto_timeout' : 'manual';
+        if ($expired) {
+            // Close against the last server version, regardless of the client's final payload.
+            $final_answers = null;
+            $pending = '';
         }
 
         // Commit the final snapshot and close the attempt in one conditional write.
         $fields = array('submitted_at' => current_time('mysql'), 'submit_type' => $submit_type);
         if (null !== $final_answers) {
-            if (!is_string($final_answers) || !is_array(json_decode($final_answers, true))) {
+            if (!self::valid_answers($attempt, $final_answers)) {
                 return new WP_Error('invalid_answers', 'Invalid final answer format.');
             }
             $fields['answers_json'] = $final_answers;
@@ -419,24 +464,7 @@ class Olama_Exam_Engine
             return new WP_Error('already_submitted', 'This attempt has already been submitted.');
         }
 
-        $exam = null;
-        if ($attempt->exam_type === 'acceptance') {
-            if (class_exists('OEE_Acceptance_Tests')) {
-                $exam = OEE_Acceptance_Tests::get($attempt->exam_id);
-                if ($exam) {
-                    $exam->duration_minutes = $exam->duration_min;
-                }
-            }
-        } elseif ($attempt->exam_type === 'student_acceptance') {
-            if (class_exists('OEE_Student_Tests')) {
-                $exam = OEE_Student_Tests::get($attempt->exam_id);
-                if ($exam) {
-                    $exam->duration_minutes = $exam->duration_min;
-                }
-            }
-        } else {
-            $exam = Olama_Exam_Manager::get_exam($attempt->exam_id);
-        }
+        $exam = self::attempt_exam($attempt);
 
         // Existing attempts may finish after closing; unpublished exams stay private.
         if (!$exam) {
@@ -451,9 +479,7 @@ class Olama_Exam_Engine
         $started = strtotime($attempt->started_at);
         $now = current_time('timestamp');
         $elapsed = $now - $started;
-        $allowed = ($exam->duration_minutes * 60) + 30;
-
-        if (!Olama_Exam_Manager::is_direct($exam) && $elapsed > $allowed) {
+        if (self::expired($attempt, $exam)) {
             // Auto-submit expired attempt
             return self::submit($attempt_id);
         }
@@ -608,7 +634,7 @@ class Olama_Exam_Engine
         $result = array();
         foreach ($snapshot as $q) {
             $display = $q;
-            unset($display['correct']);
+            unset($display['correct'], $display['explanation']);
             $result[] = $display;
         }
         return $result;

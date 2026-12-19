@@ -486,7 +486,7 @@ class Olama_Exam_Shortcodes
              FROM {$wpdb->prefix}olama_exam_attempts a
              JOIN {$wpdb->prefix}olama_exam_exams e ON a.exam_id = e.id
              LEFT JOIN {$wpdb->prefix}olama_subjects sub ON e.subject_id = sub.id
-             WHERE a.id = %d AND a.submitted_at IS NOT NULL AND e.status IN ('active', 'closed')",
+             WHERE a.id = %d AND a.exam_type = 'school' AND a.submitted_at IS NOT NULL AND e.status IN ('active', 'closed')",
             $attempt_id
         ));
 
@@ -584,7 +584,7 @@ class Olama_Exam_Shortcodes
                                 <div class="oe-review-answer"><?php echo esc_html(olama_exam_translate('Score')); ?>: <?php echo esc_html($essay_score); ?> / <?php echo esc_html($q['points'] ?? 1); ?></div>
                             <?php endif; ?>
 
-                            <?php if (!empty($correct)): ?>
+                            <?php if ((int) $attempt->show_correct_answers === 1 && !empty($correct)): ?>
                                 <div class="oe-review-correct-box oee-math" style="margin-top: 12px; padding: 10px; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 6px;">
                                     <strong style="color: #166534; font-size: 13px;"><?php echo olama_exam_translate('Correct Answer:'); ?></strong>
                                     <div style="margin-top: 4px; color: #15803d; font-weight: 500;">
@@ -593,7 +593,7 @@ class Olama_Exam_Shortcodes
                                 </div>
                             <?php endif; ?>
 
-                            <?php if (!empty($q['explanation'])): ?>
+                            <?php if ((int) $attempt->show_correct_answers === 1 && !empty($q['explanation'])): ?>
                                 <div class="oe-review-explanation">📖 <?php echo wp_kses_post($q['explanation']); ?></div>
                             <?php endif; ?>
                         </div>

@@ -275,11 +275,12 @@ if ($grading_attempt_id) {
             var btn = $(this);
             var attemptId = btn.data('attempt');
             var questionId = btn.data('question');
-            var score = parseFloat($('#score-' + questionId).val());
+            var scoreInput = $('#score-' + questionId);
+            var score = parseFloat(scoreInput.val());
             var comment = $('#comment-' + questionId).val();
             var feedback = $('#feedback-' + questionId);
 
-            if (isNaN(score) || score < 0) {
+            if (!Number.isFinite(score) || score < 0 || score > Number(scoreInput.attr('max'))) {
                 feedback.css('color', '#dc2626').text('⚠️ <?php echo olama_exam_translate('Please enter a valid score'); ?>');
                 return;
             }
