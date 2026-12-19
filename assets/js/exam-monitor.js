@@ -3,7 +3,8 @@
     const root = document.getElementById('oem');
     if (!root) return;
     const get = id => document.getElementById('oem-' + id);
-    const exam = get('exam'), filter = get('filter'), dialog = get('dialog');
+    const filter = get('filter'), dialog = get('dialog');
+    let examKey = '', nextRefresh, lastAlert = '', focusDetail = false;
     const labels = {online:'متصل', away:'انقطع التواصل', submitted:'تم التسليم', expired:'انتهى الوقت', absent:'لم يبدأ'};
     const actions = {extend:'تمديد الوقت', reopen:'إعادة فتح المحاولة', history:'السجل'};
     const events = {started:'بدء المحاولة', submitted:'التسليم', timed_out:'انتهاء الوقت', time_extended:'تمديد الوقت',
@@ -23,8 +24,9 @@
     const matches = (r, key) => !key || (key === 'attention' ? attention(r) : key === 'issue' ? r.issue : r.status === key);
 
     async function request(operation, fields = {}) {
-        const [exam_type, exam_id] = exam.value.split(':');
-        const body = new URLSearchParams({action:'olama_exam_monitor', nonce:root.dataset.nonce, operation, exam_type, exam_id, ...fields});
+        const [exam_type, exam_id] = examKey.split(':');
+        const scope = operation === 'overview' ? {selected:examKey} : {exam_type, exam_id};
+        const body = new URLSearchParams({action:'olama_exam_monitor', nonce:root.dataset.nonce, operation, ...scope, ...fields});
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 20000);
         try {
@@ -87,23 +89,152 @@
         }
     }
 
+    function stat(label, value, color = '') {
+        const item = node('div', '', color);
+        item.append(node('strong', value ?? '—'), node('span', label));
+        return item;
+    }
+
+    function performancePanel(sample, warnings) {
+        get('health').hidden = sample === undefined;
+        const metrics = get('metrics');
+        metrics.replaceChildren();
+        metrics.hidden = !sample || !!sample.stale;
+        if (!sample || sample.stale) {
+            get('age').textContent = sample ? 'آخر قياس قديم · لا يمكن تقييم الحالة الآن' : 'لا تتوفر قياسات حديثة من Performance Monitor';
+            return;
+        }
+        get('age').textContent = 'آخر عينة قبل ' + age(sample.age) + (Number(sample.sampled) ? ' · بيانات جزئية' : '');
+        const unit = (v, suffix) => v == null ? '—' : Number(v) + suffix;
+        metrics.append(stat('المعالج', unit(sample.cpu, '%')), stat('الذاكرة', unit(sample.ram, '%')),
+            stat('متوسط الحفظ', unit(sample.save_ms, ' ملث')), stat('زمن الحفظ P95', unit(sample.save_p95, ' ملث')),
+            stat('كتابات مؤكدة', sample.confirmed), stat('أخطاء الكتابة', sample.write_errors, Number(sample.write_errors) ? 'danger' : ''));
+        if (Number(sample.cpu_pressure)) warnings.push('رصد Performance Monitor ضغطاً مستمراً على المعالج.');
+        if (Number(sample.queue) > 0) warnings.push('طلبات تنتظر المعالجة على الخادم: ' + sample.queue);
+        if (Number(sample.write_errors) || sample.signals.includes('failed')) warnings.push('رُصد فشل في حفظ الإجابات أو تسليمها. راجع سجل الأداء.');
+        if (sample.signals.some(k => ['slow','extreme'].includes(k)) || Number(sample.save_p95) >= 3000)
+            warnings.push('تأخّر حفظ الإجابات في العينة الأخيرة.');
+        if (Number(sample.errors)) warnings.push('أخطاء خادم في العينة الأخيرة: ' + sample.errors);
+        if (Number(sample.deadlocks) || sample.signals.includes('sql_delay')) warnings.push('رُصد تأخّر أو تعارض في قاعدة البيانات.');
+    }
+
+    const keyOf = c => c.type + ':' + c.id;
+    function selectCard(c, mode) {
+        examKey = keyOf(c);
+        get('search').value = '';
+        filter.value = mode;
+        focusDetail = true;
+        get('detail').hidden = true;
+        refresh();
+    }
+
+    function examCard(c, soon = false) {
+        const card = node('article', '', 'oem-row' + (c.attention ? ' flagged' : ''));
+        const head = node('div', '', 'oem-head');
+        const identity = node('div', '');
+        const category = {acceptance:'قبول الموظفين',student_acceptance:'قبول الطلاب'}[c.type];
+        identity.append(node('strong', c.subject || c.title),
+            node('small', [c.grade, c.section, category, c.subject && c.title, '#' + c.id].filter(Boolean).join(' · ')));
+        head.append(identity);
+        if (c.start) head.append(node('span', c.start.slice(11,16) + ' – ' + c.end.slice(11,16), 'oem-time'));
+        if (soon) {
+            if (c.enrolled != null) head.append(node('span', c.enrolled + ' مسجل'));
+            head.append(node('span', 'بعد ' + c.minutes + ' د', 'badge'));
+            card.append(head);
+            return card;
+        }
+        const status = c.group === 'overtime' ? 'محاولات مستمرة بعد الإغلاق' : c.group === 'scheduled' ? 'ضمن وقت الاختبار' : 'جارٍ الآن';
+        head.append(node('span', status, 'badge online'));
+        const openButton = node('button', 'مراقبة الطلاب', 'button');
+        openButton.onclick = () => selectCard(c, '');
+        head.append(openButton);
+        if (c.attention) {
+            const alert = node('button', 'تحتاج متابعة (' + c.attention + ')', 'button danger');
+            alert.onclick = () => selectCard(c, 'attention');
+            head.append(alert);
+        }
+        const stats = node('div', '', 'oem-stats');
+        if (c.enrolled != null) stats.append(stat('المسجلون', c.enrolled));
+        stats.append(stat('متصلون', c.online, 'good'));
+        if (c.group === 'scheduled') stats.append(stat('سلّموا', c.submitted));
+        if (c.enrolled != null) stats.append(stat('لم يبدأوا', Math.max(0, c.enrolled - c.started)));
+        if (c.group !== 'practice') stats.append(stat('انقطع التواصل', c.away, c.away ? 'danger' : ''));
+        if (c.expired) stats.append(stat('انتهى الوقت', c.expired, 'danger'));
+        stats.append(stat('مشاكل الحفظ', c.issues, c.issues ? 'danger' : ''));
+        card.append(head, stats);
+        if (c.enrolled > 0) {
+            const line = node('div', '', 'oem-participation');
+            const progress = node('progress', '');
+            progress.max = Math.max(c.enrolled, c.started);
+            progress.value = c.started;
+            line.append(node('span', 'بدأوا الاختبار ' + c.started + ' من ' + progress.max), progress);
+            card.append(line);
+        }
+        return card;
+    }
+
+    function overview(data) {
+        const sum = field => data.live.reduce((n, c) => n + c[field], 0);
+        const practice = data.live.filter(c => c.group === 'practice');
+        const live = data.live.filter(c => c.group !== 'practice');
+        get('summary').replaceChildren(stat('اختبارات جارية', live.length), stat('تدريبات مباشرة', practice.length),
+            stat('محاولات متصلة', sum('online'), 'good'), stat('تسليمات مجدولة', sum('submitted')),
+            stat('تحتاج متابعة', sum('attention'), sum('attention') ? 'danger' : ''));
+        const warnings = [];
+        performancePanel(data.performance, warnings);
+        if (sum('issues')) warnings.push('مشاكل حفظ في ' + sum('issues') + ' محاولة.');
+        const disconnected = live.filter(c => c.away >= 3 && c.away / (c.online + c.away) >= 0.15);
+        if (disconnected.length) warnings.push('انقطع التواصل مع عدة مشاركين في ' + disconnected.length + ' اختبار. تحقق من الاتصال.');
+        const warning = warnings.join(' ');
+        if (warning !== lastAlert) {
+            get('alerts').textContent = warning;
+            lastAlert = warning;
+        }
+        get('live').replaceChildren(...live.map(c => examCard(c)));
+        if (!live.length) get('live').append(node('p','لا توجد اختبارات جارية الآن.', 'oem-empty'));
+        get('practice').hidden = !practice.length;
+        get('direct').replaceChildren(...practice.map(c => examCard(c)));
+        get('soon').replaceChildren(...data.soon.map(c => examCard(c, true)));
+        if (!data.soon.length) get('soon').append(node('p','لا توجد اختبارات تبدأ خلال الساعة القادمة.'));
+        get('events').replaceChildren(...data.events.map(e => node('p', [e.occurred_at, events[e.event_name] || e.event_name,
+            'الاختبار #' + e.exam_id, Number(e.attempt_id) ? 'المحاولة #' + e.attempt_id : ''].filter(Boolean).join(' · '))));
+        if (!data.events.length) get('events').append(node('p','لا توجد أحداث بعد.'));
+        const active = data.live.find(c => keyOf(c) === examKey);
+        if (!active || !data.students) {
+            examKey = '';
+            get('detail').hidden = true;
+            if (dialog.open && !busy) dialog.close();
+            return;
+        }
+        rows = data.students;
+        get('detail-title').textContent = active.title + ' · #' + active.id;
+        get('detail').hidden = false;
+        render();
+        if (focusDetail) get('detail').scrollIntoView({block:'start'});
+        focusDetail = false;
+    }
+
     async function refresh() {
+        clearTimeout(nextRefresh);
         const run = ++serial;
-        if (!exam.value) { get('sync').textContent = 'لا توجد اختبارات نشطة'; render(); return; }
+        let delay = 15000;
         loading = true;
         try {
-            const data = await request('list');
+            const data = await request('overview');
             if (run !== serial) return;
-            rows = data.students;
+            overview(data);
+            if (!data.live.length) delay = 30000;
             get('error').hidden = true;
             get('sync').textContent = 'آخر تحديث ' + data.time.slice(11);
-            render();
         } catch (error) {
             if (run !== serial) return;
             get('error').hidden = false;
             get('error').textContent = 'تعذّر التحديث. قد تكون البيانات قديمة. ' + error.message;
         } finally {
-            if (run === serial) loading = false;
+            if (run === serial) {
+                loading = false;
+                nextRefresh = setTimeout(() => { if (!document.hidden && !busy) refresh(); }, delay);
+            }
         }
     }
 
@@ -160,9 +291,13 @@
     dialog.oncancel = event => { if (busy) event.preventDefault(); };
     get('close').onclick = () => dialog.close();
     get('search').oninput = filter.onchange = render;
-    exam.onchange = () => { rows = []; get('search').value = filter.value = ''; render(); refresh(); };
-    get('refresh').onclick = refresh;
-    setInterval(() => { if (!loading && !document.hidden && !busy) refresh(); }, 15000);
+    get('back').onclick = () => {
+        examKey = '';
+        get('detail').hidden = true;
+        get('running').scrollIntoView();
+        refresh();
+    };
+    get('refresh').onclick = () => { if (!loading) refresh(); };
     document.addEventListener('visibilitychange', () => { if (!document.hidden && !loading) refresh(); });
     refresh();
 })();

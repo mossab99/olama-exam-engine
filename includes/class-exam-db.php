@@ -155,6 +155,7 @@ class Olama_Exam_DB
             KEY idx_exam_student (exam_id, student_uid),
             KEY idx_grade_due (grade_due),
             KEY idx_monitor (exam_type,exam_id,is_preview,id),
+            KEY idx_monitor_open (submitted_at,is_preview,exam_type,exam_id),
             KEY idx_result (result)
         ) $charset;";
 

@@ -18,17 +18,6 @@ class Olama_Exam_Monitor
         include OLAMA_EXAM_PATH . 'admin/views/exam-monitor.php';
     }
 
-    public static function catalog()
-    {
-        global $wpdb;
-        $items = array();
-        foreach (self::CATALOGS as $type => $table) {
-            $items[$type] = $wpdb->get_results("SELECT id, title FROM {$wpdb->prefix}{$table}
-                WHERE status = 'active' ORDER BY id DESC");
-        }
-        return $items;
-    }
-
     private static function exam($type, $id, $lock = false)
     {
         global $wpdb;
@@ -61,11 +50,29 @@ class Olama_Exam_Monitor
     public static function request($input)
     {
         if (!Olama_Exam_Ajax::can_supervise_exams()) return new WP_Error('denied', 'Access denied.');
+        $operation = $input['operation'] ?? 'list';
+        if ($operation === 'overview') {
+            $data = Olama_Exam_Overview::load();
+            if (is_wp_error($data)) return $data;
+            $selected = sanitize_text_field($input['selected'] ?? '');
+            if ($selected && isset($data['live'][$selected])) {
+                $card = $data['live'][$selected];
+                $exam = self::exam($card['type'], $card['id']);
+                if ($exam && in_array($exam->status, array('active', 'closed'), true)) {
+                    $detail = self::roster($card['type'], $exam, $card['group'] !== 'scheduled');
+                    if (is_wp_error($detail)) return $detail;
+                    $data['students'] = $detail['students'];
+                }
+            }
+            $data['live'] = array_values($data['live']);
+            return $data;
+        }
         $type = sanitize_text_field($input['exam_type'] ?? '');
         $id = (int) ($input['exam_id'] ?? 0);
         $exam = self::exam($type, $id);
-        if (!$exam || $exam->status !== 'active') return new WP_Error('inactive', 'الاختبار غير نشط. حدّث الصفحة.');
-        $operation = $input['operation'] ?? 'list';
+        if (!$exam || ($exam->status !== 'active' && !($operation === 'history' && $exam->status === 'closed'))) {
+            return new WP_Error('inactive', 'الاختبار غير نشط. حدّث الصفحة.');
+        }
         if ($operation === 'list') return self::roster($type, $exam);
 
         global $wpdb;
@@ -88,11 +95,11 @@ class Olama_Exam_Monitor
         return self::intervene($attempt, $operation, $minutes, (int) ($input['revision'] ?? -1));
     }
 
-    private static function roster($type, $exam)
+    private static function roster($type, $exam, $running_only = false)
     {
         global $wpdb;
         $students = array();
-        if ($type === 'school' && !$exam->is_placement && $exam->section_id) {
+        if (!$running_only && $type === 'school' && !$exam->is_placement && $exam->section_id) {
             $enrolled = $wpdb->get_results($wpdb->prepare("SELECT DISTINCT s.student_uid, s.student_name
                 FROM {$wpdb->prefix}olama_student_enrollment en JOIN {$wpdb->prefix}olama_students s ON s.id = en.student_id
                 WHERE en.section_id = %d AND en.status = 'active' AND (%d = 0 OR en.academic_year_id = %d)
@@ -114,14 +121,22 @@ class Olama_Exam_Monitor
             $name = $type === 'acceptance' ? 's.name' : 's.student_name';
         }
         // Fetch only the latest attempt and lightweight counters, never answers or snapshots.
+        $open = $running_only ? ' AND submitted_at IS NULL' : '';
         $rows = $wpdb->get_results($wpdb->prepare("SELECT a.id, a.student_uid, $name AS student_name,
             a.started_at, a.submitted_at, a.last_seen_at, a.last_saved_at, a.deadline_override,
             a.monitor_revision, a.live_count, a.saved_count, a.question_count, a.save_issue
             FROM {$wpdb->prefix}olama_exam_attempts a
             JOIN (SELECT MAX(id) AS latest FROM {$wpdb->prefix}olama_exam_attempts
-                WHERE exam_id = %d AND exam_type = %s AND is_preview = 0 GROUP BY student_uid) l ON l.latest = a.id
+                WHERE exam_id = %d AND exam_type = %s AND is_preview = 0 $open GROUP BY student_uid) l ON l.latest = a.id
             $join ORDER BY a.id DESC", $exam->id, $type));
         if (!empty($wpdb->last_error)) return new WP_Error('read', 'تعذر تحميل المحاولات.');
+        $now = current_time('timestamp');
+        if ($running_only) {
+            $rows = array_filter($rows, static function ($row) use ($exam, $now) {
+                $deadline = Olama_Exam_Engine::deadline($row, $exam);
+                return $deadline === null ? $now - strtotime($row->last_seen_at ?: $row->started_at) <= 90 : $deadline > $now;
+            });
+        }
         $extra_names = array();
         if ($school) {
             $missing = array_diff(array_column($rows, 'student_uid'), array_keys($students));
@@ -135,7 +150,6 @@ class Olama_Exam_Monitor
                 }
             }
         }
-        $now = current_time('timestamp');
         foreach ($rows as $row) {
             $deadline = Olama_Exam_Engine::deadline($row, $exam);
             $seen = strtotime($row->last_seen_at ?: $row->started_at);
@@ -151,7 +165,7 @@ class Olama_Exam_Monitor
                 'saved_count' => (int) $row->saved_count, 'total' => (int) $row->question_count,
                 'remaining' => $deadline === null ? null : max(0, $deadline - $now),
                 'revision' => (int) $row->monitor_revision,
-                'action' => $deadline === null ? '' : (!$row->submitted_at ? 'extend' :
+                'action' => $deadline === null || $exam->status !== 'active' ? '' : (!$row->submitted_at ? 'extend' :
                     (self::can_reopen($type, $exam) ? 'reopen' : '')),
             );
         }

@@ -17,7 +17,7 @@ if (!defined('ABSPATH')) {
 
 // ── Constants ──────────────────────────────────────────────────
 define('OLAMA_EXAM_VERSION', '1.3.0');
-define('OLAMA_EXAM_SCHEMA_VERSION', '1.5.0');
+define('OLAMA_EXAM_SCHEMA_VERSION', '1.6.0');
 define('OLAMA_EXAM_PATH', plugin_dir_path(__FILE__));
 define('OLAMA_EXAM_URL', plugin_dir_url(__FILE__));
 define('OLAMA_EXAM_BASENAME', plugin_basename(__FILE__));
@@ -114,6 +114,7 @@ function olama_exam_load_includes()
     require_once OLAMA_EXAM_PATH . 'includes/class-exam-logger.php';
     require_once OLAMA_EXAM_PATH . 'includes/class-exam-audit.php';
     require_once OLAMA_EXAM_PATH . 'includes/class-exam-monitor.php';
+    require_once OLAMA_EXAM_PATH . 'includes/class-exam-overview.php';
     require_once OLAMA_EXAM_PATH . 'includes/class-exam-identity.php';
     require_once OLAMA_EXAM_PATH . 'includes/class-exam-manager.php';
     require_once OLAMA_EXAM_PATH . 'includes/class-exam-direct-bulk.php';
