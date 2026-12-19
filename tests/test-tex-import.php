@@ -13,11 +13,24 @@ function wp_json_encode($value, $flags = 0) { return json_encode($value, $flags)
 
 require_once dirname(__DIR__) . '/includes/class-exam-tex-parser.php';
 
-$path = $argv[1] ?? 'C:/Users/Mossab/Downloads/امتحان_المنحة.tex';
-$content = file_get_contents($path);
-if ($content === false) {
-    fwrite(STDERR, "Could not read fixture: {$path}\n");
-    exit(1);
+if (isset($argv[1])) {
+    $content = file_get_contents($argv[1]);
+    if ($content === false) {
+        fwrite(STDERR, "Could not read fixture: {$argv[1]}\n");
+        exit(1);
+    }
+} else {
+    // Keep the scholarship exam format reproducible without distributing a real exam.
+    $lines = array('\begin{document}');
+    for ($n = 1; $n <= 30; $n++) {
+        $lines[] = sprintf('\noindent \textbf{(%d} احسب $%d+1$.', $n, $n);
+        if (in_array($n, array(8, 17), true)) {
+            $lines[] = '\begin{center}\begin{tikzpicture}\draw (0,0) -- (1,1);\end{tikzpicture}\end{center}';
+        }
+        $lines[] = sprintf('\choices{$%d$}{$%d$}{$%d$}{$\frac{%d}{2}$}', $n + 1, $n, $n + 2, $n);
+    }
+    $lines[] = '\end{document}';
+    $content = implode("\n", $lines);
 }
 
 $parsed = Olama_Exam_Tex_Parser::parse($content);
