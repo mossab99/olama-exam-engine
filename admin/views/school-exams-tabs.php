@@ -9,6 +9,9 @@ $school_tabs = array(
     'olama-exam-grade-essays' => 'تصحيح المقالات',
     'olama-exam-results' => 'النتائج',
 );
+if (is_callable(array('Olama_Exam_Ajax', 'can_supervise_exams')) && Olama_Exam_Ajax::can_supervise_exams()) {
+    $school_tabs['olama-exam-monitor'] = 'المراقبة المباشرة';
+}
 ?>
 <nav class="olama-exam-tabs oe-school-tabs" dir="rtl" aria-label="اختبارات المدرسة">
     <?php foreach ($school_tabs as $tab_page => $tab_label): ?>

@@ -17,7 +17,7 @@ if (!defined('ABSPATH')) {
 
 // ── Constants ──────────────────────────────────────────────────
 define('OLAMA_EXAM_VERSION', '1.3.0');
-define('OLAMA_EXAM_SCHEMA_VERSION', '1.4.0');
+define('OLAMA_EXAM_SCHEMA_VERSION', '1.5.0');
 define('OLAMA_EXAM_PATH', plugin_dir_path(__FILE__));
 define('OLAMA_EXAM_URL', plugin_dir_url(__FILE__));
 define('OLAMA_EXAM_BASENAME', plugin_basename(__FILE__));
@@ -83,6 +83,13 @@ function olama_exam_register_users_module()
                 'url' => admin_url('admin.php?page=olama-exam-results'),
             ),
             array(
+                'id' => 'olama_exam_engine.monitor',
+                'type' => 'submenu',
+                'label' => __('Live monitoring', 'olama-exam'),
+                'capability' => 'olama_access_supervision',
+                'url' => admin_url('admin.php?page=olama-exam-monitor'),
+            ),
+            array(
                 'id' => 'olama_exam_engine.grading',
                 'type' => 'submenu',
                 'label' => __('Grade Exams', 'olama-exam'),
@@ -106,6 +113,7 @@ function olama_exam_load_includes()
     require_once OLAMA_EXAM_PATH . 'includes/class-exam-db.php';
     require_once OLAMA_EXAM_PATH . 'includes/class-exam-logger.php';
     require_once OLAMA_EXAM_PATH . 'includes/class-exam-audit.php';
+    require_once OLAMA_EXAM_PATH . 'includes/class-exam-monitor.php';
     require_once OLAMA_EXAM_PATH . 'includes/class-exam-identity.php';
     require_once OLAMA_EXAM_PATH . 'includes/class-exam-manager.php';
     require_once OLAMA_EXAM_PATH . 'includes/class-exam-direct-bulk.php';
@@ -387,6 +395,13 @@ function olama_exam_enqueue_admin_assets($hook)
         OLAMA_EXAM_VERSION . '.' . filemtime(OLAMA_EXAM_PATH . 'assets/css/exam-admin.css')
     );
 
+    if (strpos($hook, 'olama-exam-monitor') !== false) {
+        wp_enqueue_style('olama-exam-monitor', OLAMA_EXAM_URL . 'assets/css/exam-monitor.css', array(),
+            filemtime(OLAMA_EXAM_PATH . 'assets/css/exam-monitor.css'));
+        wp_enqueue_script('olama-exam-monitor', OLAMA_EXAM_URL . 'assets/js/exam-monitor.js', array(),
+            filemtime(OLAMA_EXAM_PATH . 'assets/js/exam-monitor.js'), true);
+        return;
+    }
     olama_exam_enqueue_math_assets();
 
     wp_enqueue_script(

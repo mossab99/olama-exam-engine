@@ -8,6 +8,9 @@ if (!defined('ABSPATH')) {
 }
 
 return array(
+    'Live monitoring' => 'المراقبة المباشرة',
+    'Time extended' => 'تمديد الوقت',
+    'Attempt reopened' => 'إعادة فتح المحاولة',
     'Exam audit log' => 'سجل تدقيق الاختبارات',
     'Attempt started' => 'بدء المحاولة',
     'Attempt submitted' => 'تسليم المحاولة',

@@ -53,6 +53,14 @@
     }
 
     function startExam(data) {
+            if (!data.questions && data.attempt_id) {
+                state.submitted = true;
+                state.questions = (data.details || []).map(detail => ({question_id: detail.question_id}));
+                document.getElementById('oe-loading').style.display = 'none';
+                showResults(data);
+                return;
+            }
+            state.monitorRevision = Number(data.monitor_revision) || 0;
             if (data.resumed) {
                 state.remainingSeconds = data.remaining_seconds;
             }
@@ -95,6 +103,7 @@
             renderQuestions();
             renderNavigation();
             updateProgress();
+            startHeartbeat();
             startTimer();
             startAutosave();
 
@@ -614,6 +623,35 @@
     }
 
     // ── Timer ─────────────────────────────────────────────────
+    function startHeartbeat() {
+        if (config.isPreview || !config.studentUid || state.heartbeat) return;
+        function ping() {
+            if (state.submitted || state.pinging) return;
+            state.pinging = true;
+            const answered = state.questions.filter(q => {
+                const value = state.answers[q.question_id];
+                return (Array.isArray(value) ? value : [value]).some(v => v != null && String(v).trim() !== '');
+            }).length;
+            const sent = Date.now();
+            ajax('olama_exam_heartbeat', {
+                attempt_id: state.attemptId, student_uid: config.studentUid,
+                answered: answered, save_issue: state.saveIssue ? 1 : 0
+            }, function (data) {
+                state.pinging = false;
+                if (state.submitted || state.timerMode === 'elapsed' || data.remaining_seconds == null ||
+                    data.monitor_revision < state.monitorRevision) return;
+                state.monitorRevision = data.monitor_revision;
+                const delay = Math.floor((Date.now() - sent) / 2000);
+                state.remainingSeconds = Math.max(0, data.remaining_seconds - delay);
+                updateTimerDisplay();
+            }, function () { state.pinging = false; });
+        }
+        state.heartbeat = setInterval(ping, 25000 + Math.floor(Math.random() * 5000));
+        window.addEventListener('online', ping);
+        document.addEventListener('visibilitychange', function () { if (!document.hidden) ping(); });
+        ping();
+    }
+
     function startTimer() {
         updateTimerDisplay();
         state.timerInterval = setInterval(function () {
@@ -751,6 +789,7 @@
             base_token: baseToken,
             save_token: sent.token,
         }, function () {
+            state.saveIssue = false;
             baseToken = sent.token;
             acknowledged = sent.answers;
             pendingSave = null;
@@ -776,6 +815,7 @@
             }
         }, function (message, error) {
             savePending = false;
+            state.saveIssue = true;
             if (error && error.code === 'save_conflict') {
                 conflict = true;
                 if (statusEl) {
@@ -850,6 +890,7 @@
         const payload = Object.assign({}, state.answers, { __flags: state.flags });
         const started = Date.now();
         const examQuestions = document.getElementById('oe-questions');
+        const buttonText = document.getElementById('oe-submit-btn')?.textContent;
         if (examQuestions) examQuestions.inert = true;
         doSubmit();
 
@@ -862,12 +903,27 @@
 
             ajax('olama_exam_submit', {
                 final_snapshot: 1,
+                ...(isTimeout ? {timer_revision: state.monitorRevision} : {}),
                 base_token: baseToken,
                 pending_token: pendingSave ? pendingSave.token : '',
                 answers_json: JSON.stringify(payload),
                 attempt_id: state.attemptId,
                 student_uid: config.studentUid,
             }, function (data) {
+                if (data.time_extended) {
+                    state.submitted = false;
+                    state.monitorRevision = data.monitor_revision;
+                    state.remainingSeconds = data.remaining_seconds;
+                    if (examQuestions) examQuestions.inert = false;
+                    if (submitBtn) {
+                        submitBtn.disabled = false;
+                        submitBtn.textContent = buttonText;
+                    }
+                    startTimer();
+                    startAutosave();
+                    return;
+                }
+                clearInterval(state.heartbeat);
                 try { sessionStorage.removeItem(draftKey()); } catch (e) {}
                 showResults(data);
             }, function (msg) {
@@ -1156,7 +1212,7 @@
             }
         });
 
-        const controller = action === 'olama_exam_autosave' && typeof AbortController !== 'undefined'
+        const controller = (action === 'olama_exam_autosave' || action === 'olama_exam_heartbeat') && typeof AbortController !== 'undefined'
             ? new AbortController() : null;
         const timeout = controller && setTimeout(() => controller.abort(), 20000);
         fetch(config.ajaxUrl, {

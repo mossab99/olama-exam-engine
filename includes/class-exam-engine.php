@@ -88,7 +88,7 @@ class Olama_Exam_Engine
 
         $type = $is_acceptance ? 'acceptance' : ($is_student_acceptance ? 'student_acceptance' : 'school');
         // Serialize only starts for this student and exam. Release even on resume or error.
-        $key = 'oee:' . sha1($wpdb->prefix . ':' . (int) $exam_id . ':' . strtolower(trim($student_uid)));
+        $key = self::start_lock_key($exam_id, $student_uid);
         if ((int) $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 3)', $key)) !== 1) {
             return new WP_Error('start_busy', 'Exam start is busy. Please retry.');
         }
@@ -97,6 +97,12 @@ class Olama_Exam_Engine
         } finally {
             $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $key));
         }
+    }
+
+    public static function start_lock_key($exam_id, $student_uid)
+    {
+        global $wpdb;
+        return 'oee:' . sha1($wpdb->prefix . ':' . (int) $exam_id . ':' . strtolower(trim($student_uid)));
     }
 
     private static function create_or_resume($exam, $exam_id, $student_uid, $is_preview, $is_admin_override, $now, $type)
@@ -190,6 +196,8 @@ class Olama_Exam_Engine
         $wpdb->insert("{$wpdb->prefix}olama_exam_attempts", array(
             'exam_id' => $exam_id,
             'student_uid' => $student_uid,
+            'question_count' => count($snapshot),
+            'last_seen_at' => $now,
             'attempt_number' => $is_preview ? 0 : ($attempt_count + 1),
             'questions_snapshot_json' => json_encode($snapshot, JSON_UNESCAPED_UNICODE),
             'answers_json' => json_encode(array()),
@@ -248,6 +256,7 @@ class Olama_Exam_Engine
             'student_name' => $student_name,
             'duration_minutes' => intval($exam->duration_minutes),
             'timer_mode' => Olama_Exam_Manager::is_direct($exam) ? 'elapsed' : 'countdown',
+            'monitor_revision' => 0,
             'elapsed_seconds' => 0,
             'started_at' => $now,
             'questions' => $display_questions,
@@ -292,14 +301,34 @@ class Olama_Exam_Engine
         return $exam;
     }
 
+    public static function deadline($attempt, $exam)
+    {
+        if (Olama_Exam_Manager::is_direct($exam)) {
+            return null;
+        }
+        return !empty($attempt->deadline_override) ? strtotime($attempt->deadline_override)
+            : strtotime($attempt->started_at) + (int) $exam->duration_minutes * 60;
+    }
+
+    private static function timer_extension($attempt, $revision)
+    {
+        if ($revision === null || !$attempt || $attempt->submitted_at || !$attempt->deadline_override
+            || (int) $revision === (int) $attempt->monitor_revision) {
+            return null;
+        }
+        $remaining = strtotime($attempt->deadline_override) - current_time('timestamp');
+        return $remaining > 0 ? array('time_extended' => true, 'remaining_seconds' => $remaining,
+            'monitor_revision' => (int) $attempt->monitor_revision) : null;
+    }
+
     private static function expired($attempt, $exam)
     {
         // Preserve the 30-second transport grace period for timed exams.
-        return !Olama_Exam_Manager::is_direct($exam)
-            && current_time('timestamp') > strtotime($attempt->started_at) + $exam->duration_minutes * 60 + 30;
+        $deadline = self::deadline($attempt, $exam);
+        return $deadline !== null && current_time('timestamp') > $deadline + 30;
     }
 
-    private static function valid_answers($attempt, $json)
+    private static function valid_answers($attempt, $json, &$progress)
     {
         $answers = is_string($json) ? json_decode($json, true) : null;
         if (!is_array($answers)) {
@@ -309,11 +338,16 @@ class Olama_Exam_Engine
         if (!is_array($snapshot)) {
             return false;
         }
+        $progress = array('question_count' => count($snapshot), 'saved_count' => 0, 'live_count' => null,
+            'last_saved_at' => current_time('mysql'), 'last_seen_at' => current_time('mysql'), 'save_issue' => 0);
         unset($answers['__flags']);
         foreach ($snapshot as $question) {
             $id = $question['question_id'];
             if (!Olama_Exam_Grader::valid_answer($question['type'], $answers[$id] ?? null, $question['answers'] ?? array())) {
                 return false;
+            }
+            if (Olama_Exam_Grader::has_answer($answers[$id] ?? null)) {
+                $progress['saved_count']++;
             }
             unset($answers[$id]);
         }
@@ -334,14 +368,14 @@ class Olama_Exam_Engine
         if (self::expired($attempt, $exam)) {
             return new WP_Error('time_expired', 'Time has expired. Only previously saved answers will count.');
         }
-        if (!self::valid_answers($attempt, $answers_json)) {
+        if (!self::valid_answers($attempt, $answers_json, $progress)) {
             return new WP_Error('invalid_answers', 'Invalid answer format.');
         }
         if (($token !== '' || $base !== '') && (!preg_match('/^[a-f0-9]{32}$/D', $token) || $token === $base)) {
             return new WP_Error('invalid_token', 'Invalid save token.');
         }
         $written = self::update_attempt(
-            array('answers_json' => $answers_json, 'save_token' => $token),
+            array('answers_json' => $answers_json, 'save_token' => $token) + $progress,
             array('id' => $attempt_id, 'submitted_at' => null, 'save_token' => $base)
         );
         if (false === $written) {
@@ -386,11 +420,11 @@ class Olama_Exam_Engine
     /**
      * Submit an attempt — validate time, grade, and return results
      */
-    public static function submit($attempt_id, $final_answers = null, $base = '', $pending = '')
+    public static function submit($attempt_id, $final_answers = null, $base = '', $pending = '', $timer_revision = null)
     {
         global $wpdb;
         $attempt = $wpdb->get_row($wpdb->prepare(
-            "SELECT id, exam_id, exam_type, is_preview, started_at, submitted_at, submit_type, save_token, questions_snapshot_json FROM {$wpdb->prefix}olama_exam_attempts WHERE id = %d",
+            "SELECT id, exam_id, exam_type, is_preview, started_at, submitted_at, submit_type, save_token, questions_snapshot_json, monitor_revision, deadline_override FROM {$wpdb->prefix}olama_exam_attempts WHERE id = %d",
             $attempt_id
         ));
         if (!$attempt) {
@@ -413,6 +447,11 @@ class Olama_Exam_Engine
         if (!$exam) {
             return new WP_Error('not_found', 'Exam not found.');
         }
+        // A supervisor may extend time between the last heartbeat and the timer firing.
+        $extension = self::timer_extension($attempt, $timer_revision);
+        if ($extension) {
+            return $extension;
+        }
         $expired = self::expired($attempt, $exam);
         $submit_type = $expired ? 'auto_timeout' : 'manual';
         if ($expired) {
@@ -424,10 +463,11 @@ class Olama_Exam_Engine
         // Commit the final snapshot and close the attempt in one conditional write.
         $fields = array('submitted_at' => current_time('mysql'), 'submit_type' => $submit_type);
         if (null !== $final_answers) {
-            if (!self::valid_answers($attempt, $final_answers)) {
+            if (!self::valid_answers($attempt, $final_answers, $progress)) {
                 return new WP_Error('invalid_answers', 'Invalid final answer format.');
             }
             $fields['answers_json'] = $final_answers;
+            $fields += $progress;
         }
         $fields['grade_due'] = gmdate('Y-m-d H:i:s', current_time('timestamp') + 120);
         // A final snapshot may overtake this tab's own in-flight save.
@@ -436,7 +476,7 @@ class Olama_Exam_Engine
             $tokens[] = $pending;
         }
         foreach (array_unique($tokens) as $token) {
-            $written = self::update_attempt($fields, array('id' => $attempt_id, 'submitted_at' => null, 'save_token' => $token));
+            $written = self::update_attempt($fields, array('id' => $attempt_id, 'submitted_at' => null, 'save_token' => $token, 'monitor_revision' => $attempt->monitor_revision));
             if (0 !== $written) {
                 break;
             }
@@ -444,8 +484,13 @@ class Olama_Exam_Engine
         if (1 !== $written) {
             if (0 === $written && null !== $final_answers) {
                 $saved = $wpdb->get_row($wpdb->prepare(
-                    "SELECT answers_json, submitted_at FROM {$wpdb->prefix}olama_exam_attempts WHERE id = %d", $attempt_id
+                    "SELECT answers_json, submitted_at, monitor_revision, deadline_override FROM {$wpdb->prefix}olama_exam_attempts WHERE id = %d", $attempt_id
                 ));
+                // An extension can also win the race after our first read and before the write.
+                $extension = self::timer_extension($saved, $timer_revision);
+                if ($extension) {
+                    return $extension;
+                }
                 if ($saved && $saved->submitted_at && $saved->answers_json === $final_answers) {
                     return array('attempt_id' => $attempt_id, 'show_results' => 0, 'already_received' => true);
                 }
@@ -510,7 +555,7 @@ class Olama_Exam_Engine
         $answers = json_decode($attempt->answers_json, true) ?: array();
         $display_questions = self::strip_correct_answers($snapshot);
 
-        $remaining_seconds = max(0, ($exam->duration_minutes * 60) - $elapsed);
+        $remaining_seconds = max(0, self::deadline($attempt, $exam) - $now);
 
         // Get student name for display
         $student_name = 'Student';
@@ -541,6 +586,7 @@ class Olama_Exam_Engine
             'duration_minutes' => intval($exam->duration_minutes),
             'started_at' => $attempt->started_at,
             'remaining_seconds' => $remaining_seconds,
+            'monitor_revision' => (int) $attempt->monitor_revision,
             'timer_mode' => Olama_Exam_Manager::is_direct($exam) ? 'elapsed' : 'countdown',
             'elapsed_seconds' => max(0, $elapsed),
             'questions' => $display_questions,

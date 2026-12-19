@@ -54,6 +54,8 @@ class Olama_Exam_Ajax
 
             // ── Student Exam Engine (Phase 4) ──
             'olama_exam_start',
+            'olama_exam_monitor',
+            'olama_exam_heartbeat',
             'olama_exam_autosave',
             'olama_exam_submit',
             'olama_exam_resume',
@@ -76,6 +78,7 @@ class Olama_Exam_Ajax
 
                 $nopriv_actions = array(
                     'olama_exam_start',
+                    'olama_exam_heartbeat',
                     'olama_exam_autosave',
                     'olama_exam_submit',
                     'olama_exam_resume',
@@ -1482,6 +1485,40 @@ class Olama_Exam_Ajax
         wp_send_json_success($result);
     }
 
+    public static function handle_monitor()
+    {
+        self::verify_request(null);
+        if (!self::can_supervise_exams()) {
+            wp_send_json_error(array('message' => olama_exam_translate('Access Denied')), 403);
+        }
+        $result = Olama_Exam_Monitor::request($_POST);
+        if (is_wp_error($result)) {
+            wp_send_json_error(array('message' => $result->get_error_message()));
+        }
+        wp_send_json_success($result);
+    }
+
+    public static function handle_heartbeat()
+    {
+        global $wpdb;
+        self::verify_request(null, true);
+        $attempt = $wpdb->get_row($wpdb->prepare(
+            "SELECT id, exam_id, student_uid, exam_type, started_at, deadline_override, monitor_revision, question_count
+             FROM {$wpdb->prefix}olama_exam_attempts WHERE id = %d AND is_preview = 0 AND submitted_at IS NULL",
+            intval($_POST['attempt_id'] ?? 0)
+        ));
+        $uid = sanitize_text_field($_POST['student_uid'] ?? '');
+        if (!$attempt || !$uid || !hash_equals((string) $attempt->student_uid, $uid)) {
+            wp_send_json_error(array('message' => 'Attempt unavailable.'), 403);
+        }
+        self::abort_if_no_attempt_access($attempt, $uid, true);
+        $result = Olama_Exam_Monitor::heartbeat($attempt, intval($_POST['answered'] ?? 0), !empty($_POST['save_issue']));
+        if (is_wp_error($result)) {
+            wp_send_json_error(array('message' => $result->get_error_message()));
+        }
+        wp_send_json_success($result);
+    }
+
     public static function handle_autosave()
     {
         self::verify_request(null, true);
@@ -1561,7 +1598,8 @@ class Olama_Exam_Ajax
             $final = ''; // Reject an incomplete new-client submission.
         }
         $result = Olama_Exam_Engine::submit($attempt_id, $final,
-            sanitize_text_field($_POST['base_token'] ?? ''), sanitize_text_field($_POST['pending_token'] ?? ''));
+            sanitize_text_field($_POST['base_token'] ?? ''), sanitize_text_field($_POST['pending_token'] ?? ''),
+            isset($_POST['timer_revision']) ? (int) $_POST['timer_revision'] : null);
         if ($attempt && !$attempt->is_preview) {
             do_action('olama_exam_write_result', 'submit', $exam_id, $attempt_id,
                 is_wp_error($result) ? $result->get_error_code() : 'ok');

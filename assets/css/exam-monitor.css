@@ -1,0 +1,34 @@
+#oem{--ink:#132e45;--muted:#526779;--line:#dce5ed;color:var(--ink);max-width:1460px;margin-block:22px}
+#oem h1,#oem h2{color:var(--ink);font-weight:700}
+#oem .oem-bar,#oem .oem-buttons{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin-block:20px}
+#oem .oem-bar label,#oem .oem-bar h2{margin:0;margin-inline-end:auto;font-weight:600}
+#oem select,#oem input{border:1px solid #bacbd9;border-radius:7px;min-height:36px;margin-inline-start:6px}
+#oem-exam{width:min(420px,75vw);max-width:100%}
+#oem-sync,#oem p,#oem small{color:var(--muted)}
+#oem-error,#oem #oem-message:not(:empty){color:#98231a;background:#fff0ee;padding:10px;border-radius:8px}
+#oem-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px;margin-block:16px}
+#oem-cards button,#oem .oem-panel,#oem-dialog{border:1px solid var(--line);background:white;border-radius:14px;box-shadow:0 3px 8px #213d5206}
+#oem-cards button{font:inherit;text-align:start;color:var(--muted);padding:16px;cursor:pointer}
+#oem-cards button[aria-pressed=true]{border-color:#10796e;box-shadow:inset 0 0 0 1px #10796e}
+#oem-cards strong{display:block;font:700 28px/1.4 system-ui;color:var(--ink)}
+#oem-cards .attention strong{color:#bd490f}
+#oem .oem-panel{padding:0 20px 8px}
+#oem .oem-scroll{overflow:auto}
+#oem table{width:100%;text-align:start;border-collapse:collapse;font-size:14px}
+#oem th,#oem td{padding:14px 10px;text-align:start;border-bottom:1px solid var(--line);white-space:nowrap}
+#oem th{background:#f4f7fa;color:#425c70}
+#oem td:first-child{font-weight:600}
+#oem .badge{display:inline-block;background:#eff3f7;color:#425c70;padding:4px 9px;border-radius:18px;margin:2px;font-size:12px;font-weight:600}
+#oem .online{color:#10604a;background:#dbf7eb}
+#oem .away,#oem .expired{color:#92400e;background:#fff1ce}
+#oem .issue{color:#a12121;background:#ffe4e4}
+#oem .submitted{color:#1946a1;background:#e4efff}
+#oem progress{display:block;accent-color:#10796e;width:96px;height:8px}
+#oem small{display:block;margin-block-start:4px}
+#oem td .button{margin-inline-end:5px}
+#oem-dialog{width:min(680px,85vw);padding:24px;max-height:78vh;color:var(--ink);overflow:auto}
+#oem-dialog::backdrop{background:#0c213c70}
+#oem-dialog [hidden]{display:none}
+#oem-info{overflow:auto}
+#oem-info p{border-bottom:1px solid var(--line);padding-block-end:8px}
+#oem-minutes{width:90px}

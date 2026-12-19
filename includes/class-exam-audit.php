@@ -7,6 +7,8 @@ if (!defined('ABSPATH')) {
 class Olama_Exam_Audit
 {
     private const EVENTS = array(
+        'time_extended' => 'Time extended',
+        'attempt_reopened' => 'Attempt reopened',
         'started' => 'Attempt started',
         'submitted' => 'Attempt submitted',
         'timed_out' => 'Time expired',

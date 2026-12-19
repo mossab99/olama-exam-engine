@@ -132,6 +132,14 @@ class Olama_Exam_DB
             answers_json LONGTEXT NULL,
             save_token VARCHAR(32) NOT NULL DEFAULT '',
             grade_due DATETIME NULL,
+            monitor_revision INT UNSIGNED NOT NULL DEFAULT 0,
+            deadline_override DATETIME NULL,
+            last_seen_at DATETIME NULL,
+            last_saved_at DATETIME NULL,
+            save_issue TINYINT(1) NOT NULL DEFAULT 0,
+            question_count INT UNSIGNED NOT NULL DEFAULT 0,
+            saved_count INT UNSIGNED NOT NULL DEFAULT 0,
+            live_count INT UNSIGNED NULL,
             score DECIMAL(8,2) NULL,
             max_score DECIMAL(8,2) NULL,
             percentage DECIMAL(5,2) NULL,
@@ -146,6 +154,7 @@ class Olama_Exam_DB
             KEY idx_student (student_uid),
             KEY idx_exam_student (exam_id, student_uid),
             KEY idx_grade_due (grade_due),
+            KEY idx_monitor (exam_type,exam_id,is_preview,id),
             KEY idx_result (result)
         ) $charset;";
 

@@ -33,7 +33,7 @@ class Olama_Exam_Admin
     public function highlight_school_exams_menu($submenu_file)
     {
         global $plugin_page;
-        if (in_array($plugin_page, array('olama-exam-direct', 'olama-exam-create-quiz', 'olama-exam-results', 'olama-exam-grade-essays'))) {
+        if (in_array($plugin_page, array('olama-exam-direct', 'olama-exam-create-quiz', 'olama-exam-results', 'olama-exam-monitor', 'olama-exam-grade-essays'))) {
             $submenu_file = 'olama-exam-create';
         }
         return $submenu_file;
@@ -134,6 +134,11 @@ class Olama_Exam_Admin
             'olama-exam-create-quiz',
             array($this, 'render_exam_create')
         );
+
+        if (Olama_Exam_Ajax::can_supervise_exams()) {
+            add_submenu_page('olama-exam', olama_exam_translate('Live monitoring'), olama_exam_translate('Live monitoring'),
+                'read', 'olama-exam-monitor', array('Olama_Exam_Monitor', 'render'));
+        }
 
         // Submenu: Results (Hidden, accessible via tab)
         add_submenu_page(

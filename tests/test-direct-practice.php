@@ -20,7 +20,9 @@ class Practice_DB extends Lifecycle_DB {
             'show_correct_answers INTEGER DEFAULT 0', 'direct_lesson_id INTEGER DEFAULT 11') as $column) {
             $this->db->exec('ALTER TABLE wp_olama_exam_exams ADD COLUMN ' . $column);
         }
-        foreach (array('questions_snapshot_json TEXT','answers_json TEXT','started_at TEXT','submit_type TEXT', "save_token TEXT DEFAULT ''", 'grade_due TEXT') as $column) {
+        foreach (array('questions_snapshot_json TEXT','answers_json TEXT','started_at TEXT','submit_type TEXT', "save_token TEXT DEFAULT ''", 'grade_due TEXT',
+            'monitor_revision INTEGER DEFAULT 0', 'deadline_override TEXT', 'last_seen_at TEXT', 'last_saved_at TEXT',
+            'save_issue INTEGER DEFAULT 0', 'question_count INTEGER DEFAULT 0', 'saved_count INTEGER DEFAULT 0', 'live_count INTEGER') as $column) {
             $this->db->exec('ALTER TABLE wp_olama_exam_attempts ADD COLUMN ' . $column);
         }
         $this->db->exec("CREATE TABLE wp_olama_curriculum_units (id INTEGER, unit_name TEXT, unit_number INTEGER, subject_id INTEGER, grade_id INTEGER, semester_id INTEGER);
