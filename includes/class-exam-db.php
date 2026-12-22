@@ -146,6 +146,7 @@ class Olama_Exam_DB
             result VARCHAR(10) NOT NULL DEFAULT 'pending',
             started_at DATETIME NOT NULL,
             submitted_at DATETIME NULL,
+            duration_seconds INT UNSIGNED NULL,
             submit_type VARCHAR(15) NULL,
             is_preview TINYINT(1) NOT NULL DEFAULT 0,
             exam_type VARCHAR(20) NOT NULL DEFAULT 'school',

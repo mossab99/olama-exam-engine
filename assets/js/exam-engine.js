@@ -1003,7 +1003,9 @@
         const resultsEl = document.getElementById('oe-results');
         resultsEl.style.display = '';
 
-        const isArabic = document.documentElement.lang === 'ar';
+        const isArabic = /^ar(-|$)/i.test(document.documentElement.lang);
+
+        const timingHtml = previewTimingHtml(data && data.preview_timing, isArabic);
 
         // Determine if results should be shown.
         // Three independent conditions that all must be met to display results:
@@ -1027,7 +1029,7 @@
             html += '    <a href="?exam_view=dashboard&student_uid=' + finalUid + '" class="oe-btn oe-btn-primary oe-btn-lg">← ' + (isArabic ? 'العودة للوحة التحكم' : 'Back to Dashboard') + '</a>';
             html += '  </div>';
             html += '</div>';
-            resultsEl.innerHTML = html;
+            resultsEl.innerHTML = html + timingHtml;
             window.scrollTo({ top: 0, behavior: 'smooth' });
             return;
         }
@@ -1058,6 +1060,8 @@
         html += '</div>';
 
         html += '<div class="oe-result-label oe-result-' + data.result + '">' + (resultLabels[data.result] || data.result) + '</div>';
+
+        html += timingHtml;
 
         // Stats Grid
         html += '<div class="oe-stats-grid">';
@@ -1254,6 +1258,16 @@
     }
 
     // ── Utilities ─────────────────────────────────────────────
+    function previewTimingHtml(timing, isArabic) {
+        if (!config.isPreview || !timing) return '';
+        const labels = isArabic ? ['وقت البداية', 'وقت النهاية', 'المدة'] : ['Start Time', 'End Time', 'Duration'];
+        const cards = [timing.start, timing.end, timing.duration].map((value, index) =>
+            '<div class="oe-stat-card"><span class="oe-stat-label">' + labels[index] + '</span>' +
+            '<strong dir="ltr" style="display:block;font-variant-numeric:tabular-nums">' + escHtml(value || '—') + '</strong></div>'
+        );
+        return '<div class="oe-stats-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr))">' + cards.join('') + '</div>';
+    }
+
     function escHtml(str) {
         if (!str) return '';
         var d = document.createElement('div');

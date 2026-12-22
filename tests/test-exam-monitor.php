@@ -81,6 +81,8 @@ check_lifecycle(Olama_Exam_Engine::resume_exam($id)['remaining_seconds'] === 240
 check_lifecycle(!is_wp_error(Olama_Exam_Engine::autosave($id, '{"101":true}')), 'Extended save rejected.');
 Olama_Exam_Engine::submit($id, '{"101":true}');
 check_lifecycle(Olama_Exam_Monitor::request($base)['students'][0]['status'] === 'submitted', 'Missing submission status.');
+check_lifecycle((int) Olama_Exam_Engine::get_attempt($id)->duration_seconds === 360, 'Incorrect saved session duration.');
+check_lifecycle(Olama_Exam_Engine::format_duration((object) ['started_at'=>'2026-10-30 23:59:59', 'submitted_at'=>'2026-10-31 00:01:00']) === '00:01:01', 'Legacy duration failed across midnight.');
 $reopen = ['operation'=>'reopen','revision'=>1] + $extend;
 $wpdb->db->exec("INSERT INTO wp_olama_exam_essay_grades VALUES ($id,101,1)");
 check_lifecycle(is_wp_error(Olama_Exam_Monitor::request($reopen)), 'Manually graded attempt reopened.');
@@ -88,6 +90,7 @@ $wpdb->db->exec("DELETE FROM wp_olama_exam_essay_grades; UPDATE wp_olama_exam_ex
 check_lifecycle(is_wp_error(Olama_Exam_Monitor::request($reopen)), 'Published result reopened.');
 $wpdb->db->exec("UPDATE wp_olama_exam_exams SET show_results=0 WHERE id=40");
 check_lifecycle(Olama_Exam_Monitor::request($reopen)['deadline'] === '2026-10-31 12:11:00', 'Reopen should grant exactly five minutes.');
+check_lifecycle(Olama_Exam_Engine::get_attempt($id)->duration_seconds === null, 'Reopened attempt retained duration.');
 $resumed = Olama_Exam_Engine::start_exam(40, 'S1', false, false, 'school');
 check_lifecycle($resumed['answers'][101] === true && $resumed['remaining_seconds'] === 300 && $resumed['attempt_id'] === $id, 'Reopening lost answers or consumed a new attempt.');
 check_lifecycle(is_wp_error(Olama_Exam_Engine::submit($id, '{"101":false}')), 'Old tab overwrote reopened attempt.');

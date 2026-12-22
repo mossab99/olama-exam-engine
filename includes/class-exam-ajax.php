@@ -1610,6 +1610,21 @@ class Olama_Exam_Ajax
             wp_send_json_error(array('message' => $result->get_error_message()));
         }
 
+        // Read the persisted times even when a preview submission is retried.
+        if ($attempt->is_preview && empty($result['time_extended'])) {
+            $timing = $wpdb->get_row($wpdb->prepare(
+                "SELECT started_at, submitted_at, duration_seconds FROM {$wpdb->prefix}olama_exam_attempts WHERE id = %d",
+                $attempt_id
+            ));
+            if ($timing && $timing->submitted_at) {
+                $result['preview_timing'] = array(
+                    'start' => date('d/m/Y H:i:s', strtotime($timing->started_at)),
+                    'end' => date('d/m/Y H:i:s', strtotime($timing->submitted_at)),
+                    'duration' => Olama_Exam_Engine::format_duration($timing),
+                );
+            }
+        }
+
         wp_send_json_success($result);
     }
 
@@ -1766,7 +1781,9 @@ class Olama_Exam_Ajax
             'Max',
             olama_exam_translate('Percentage'),
             olama_exam_translate('Result'),
-            olama_exam_translate('Submitted At'),
+            olama_exam_translate('Start Time'),
+            olama_exam_translate('End Time'),
+            olama_exam_translate('Duration') . ' (HH:MM:SS)',
         ));
 
         foreach ($attempts as $a) {
@@ -1776,7 +1793,9 @@ class Olama_Exam_Ajax
                 $a->max_score ?? 0,
                 ($a->percentage ?? 0) . '%',
                 $a->result,
-                date('Y-m-d H:i', strtotime($a->submitted_at)),
+                $a->started_at,
+                $a->submitted_at,
+                Olama_Exam_Engine::format_duration($a),
             ));
         }
 

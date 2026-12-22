@@ -265,6 +265,23 @@ class Olama_Exam_Engine
         );
     }
 
+    public static function elapsed_seconds($start, $end)
+    {
+        if (!$start || !$end) {
+            return null;
+        }
+        $from = strtotime($start);
+        $to = strtotime($end);
+        return $from === false || $to === false || $to < $from ? null : $to - $from;
+    }
+
+    public static function format_duration($attempt)
+    {
+        // Older attempts only stored the two site-local timestamps.
+        $seconds = $attempt->duration_seconds ?? self::elapsed_seconds($attempt->started_at ?? null, $attempt->submitted_at ?? null);
+        return $seconds === null ? '' : sprintf('%02d:%02d:%02d', intdiv($seconds, 3600), intdiv($seconds, 60) % 60, $seconds % 60);
+    }
+
     // Retry single, conditional writes only. Never replay an entire submission.
     public static function update_attempt($fields, $where)
     {
@@ -462,6 +479,7 @@ class Olama_Exam_Engine
 
         // Commit the final snapshot and close the attempt in one conditional write.
         $fields = array('submitted_at' => current_time('mysql'), 'submit_type' => $submit_type);
+        $fields['duration_seconds'] = self::elapsed_seconds($attempt->started_at, $fields['submitted_at']);
         if (null !== $final_answers) {
             if (!self::valid_answers($attempt, $final_answers, $progress)) {
                 return new WP_Error('invalid_answers', 'Invalid final answer format.');

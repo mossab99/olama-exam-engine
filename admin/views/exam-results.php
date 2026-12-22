@@ -8,6 +8,19 @@ if (!defined('ABSPATH'))
 
 global $wpdb;
 
+$render_attempt_times = static function ($attempt) {
+    $times = array(
+        'Start Time' => !empty($attempt->started_at) ? date('d/m/Y H:i:s', strtotime($attempt->started_at)) : '—',
+        'End Time' => date('d/m/Y H:i:s', strtotime($attempt->submitted_at)),
+        'Duration' => Olama_Exam_Engine::format_duration($attempt) ?: '—',
+    );
+    foreach ($times as $label => $value): ?>
+        <div style="white-space:nowrap">
+            <?php echo esc_html(olama_exam_translate($label)); ?> <bdi dir="ltr"><?php echo esc_html($value); ?></bdi>
+        </div>
+    <?php endforeach;
+};
+
 // Hierarchical Filters
 $selected_year_id = intval($_GET['academic_year_id'] ?? 0);
 $selected_semester_id = intval($_GET['semester_id'] ?? 0);
@@ -235,7 +248,7 @@ if ($selected_exam_id && !$review_attempt_id) {
                     p.old_school as grade_name,
                     p.mobile,
                     p.last_finished_grade,
-                    a.id as attempt_id, a.score, a.max_score, a.percentage, a.result, a.submitted_at, a.questions_snapshot_json, a.answers_json
+                    a.id as attempt_id, a.score, a.max_score, a.percentage, a.result, a.started_at, a.submitted_at, a.duration_seconds, a.questions_snapshot_json, a.answers_json
                  FROM {$wpdb->prefix}olama_exam_attempts a
                  JOIN {$wpdb->prefix}olama_exam_placement_info p ON a.id = p.attempt_id
                  WHERE a.exam_id = %d AND a.submitted_at IS NOT NULL
@@ -250,7 +263,7 @@ if ($selected_exam_id && !$review_attempt_id) {
                     s.student_uid,
                     sec.section_name,
                     g.grade_name,
-                    a.id as attempt_id, a.score, a.max_score, a.percentage, a.result, a.submitted_at, a.questions_snapshot_json, a.answers_json
+                    a.id as attempt_id, a.score, a.max_score, a.percentage, a.result, a.started_at, a.submitted_at, a.duration_seconds, a.questions_snapshot_json, a.answers_json
                  FROM {$wpdb->prefix}olama_student_enrollment e_sis
                  JOIN {$wpdb->prefix}olama_students s ON e_sis.student_id = s.id
                  JOIN {$wpdb->prefix}olama_sections sec ON e_sis.section_id = sec.id
@@ -361,8 +374,7 @@ if (!empty($print_results)) {
                 <span><strong><?php echo olama_exam_translate('Score'); ?>:</strong>
                     <?php echo ($ra->score ?? 0) . ' / ' . ($ra->max_score ?? 0); ?>
                     (<?php echo $ra->percentage ?? 0; ?>%)</span>
-                <span><strong><?php echo olama_exam_translate('Submitted'); ?>:</strong>
-                    <?php echo date('d/m/Y H:i', strtotime($ra->submitted_at)); ?></span>
+                <div><?php $render_attempt_times($ra); ?></div>
             </div>
         </div>
 
@@ -783,8 +795,8 @@ if (!empty($print_results)) {
                                                 style="background: #fef3c7; color: #d97706; padding: 4px 12px; border-radius: 20px; font-size: 12px; font-weight: 600;">⏳
                                                 <?php echo olama_exam_translate('Pending'); ?></span>
                                         <?php endif; ?>
-                                        <div style="font-size: 10px; color: #94a3b8; margin-top: 4px;">
-                                            <?php echo date('d/m/Y H:i', strtotime($a->submitted_at)); ?>
+                                        <div style="font-size: 11px; color: #475569; margin-top: 6px;">
+                                            <?php $render_attempt_times($a); ?>
                                         </div>
                                     <?php else: ?>
                                         <span style="color: #94a3b8;">—</span>

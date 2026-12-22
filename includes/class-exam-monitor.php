@@ -204,7 +204,7 @@ class Olama_Exam_Monitor
                 $graded = $wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$wpdb->prefix}olama_exam_essay_grades
                     WHERE attempt_id = %d", $row->id));
                 if ($graded === null || (int) $graded !== 0) return new WP_Error('graded', 'لا يمكن إعادة فتح محاولة صُححت مقالاتها.');
-                $fields += array('submitted_at' => null, 'submit_type' => null, 'score' => null, 'max_score' => null,
+                $fields += array('submitted_at' => null, 'duration_seconds' => null, 'submit_type' => null, 'score' => null, 'max_score' => null,
                     'percentage' => null, 'result' => 'pending', 'save_token' => bin2hex(random_bytes(16)),
                     'live_count' => null, 'save_issue' => 0, 'last_seen_at' => null);
                 $event = 'attempt_reopened';

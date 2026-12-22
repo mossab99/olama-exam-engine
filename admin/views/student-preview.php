@@ -29,7 +29,7 @@ wp_enqueue_style('olama-exam-student', OLAMA_EXAM_URL . 'assets/css/exam-student
 wp_enqueue_style('olama-exam-fonts', 'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Kufi+Arabic:wght@400;500;600;700&display=swap', array(), null);
 
 // Enqueue scripts
-wp_enqueue_script('olama-exam-engine', OLAMA_EXAM_URL . 'assets/js/exam-engine.js', array('jquery'), OLAMA_EXAM_VERSION, true);
+wp_enqueue_script('olama-exam-engine', OLAMA_EXAM_URL . 'assets/js/exam-engine.js', array('jquery'), filemtime(OLAMA_EXAM_PATH . 'assets/js/exam-engine.js'), true);
 
 ?>
 
