@@ -82,7 +82,7 @@ class Olama_Exam_Admin
         );
 
         add_submenu_page('olama-exam', olama_exam_translate('Exam audit log'), olama_exam_translate('Exam audit log'),
-            'manage_options', 'olama-exam-audit', array('Olama_Exam_Audit', 'render'));
+            'olama_page_exam_audit', 'olama-exam-audit', array('Olama_Exam_Audit', 'render'));
 
         // Categories submenu removed.
 

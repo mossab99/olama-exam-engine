@@ -46,15 +46,15 @@ $diff_labels = array(
     </div>
 
     <h2 class="nav-tab-wrapper" style="margin-bottom: 20px; border-bottom: 1px solid #ccc; padding-bottom: 0;">
-        <a href="?page=olama-exam" class="nav-tab <?php echo ($qb_type !== 'profession' && $qb_type !== 'grade_level') ? 'nav-tab-active' : ''; ?>">
+        <?php if (!class_exists('Olama_Users_Navigation') || current_user_can('olama_page_exam_tab_school')) : ?><a href="?page=olama-exam" class="nav-tab <?php echo ($qb_type !== 'profession' && $qb_type !== 'grade_level') ? 'nav-tab-active' : ''; ?>">
             <?php echo olama_exam_translate('Academic Question Bank'); ?>
-        </a>
-        <a href="?page=olama-exam&qb_type=profession" class="nav-tab <?php echo $qb_type === 'profession' ? 'nav-tab-active' : ''; ?>">
+        </a><?php endif; ?>
+        <?php if (!class_exists('Olama_Users_Navigation') || current_user_can('olama_page_exam_tab_profession')) : ?><a href="?page=olama-exam&qb_type=profession" class="nav-tab <?php echo $qb_type === 'profession' ? 'nav-tab-active' : ''; ?>">
             <?php echo olama_exam_translate('Professional Question Bank'); ?>
-        </a>
-        <a href="?page=olama-exam&qb_type=grade_level" class="nav-tab <?php echo $qb_type === 'grade_level' ? 'nav-tab-active' : ''; ?>">
+        </a><?php endif; ?>
+        <?php if (!class_exists('Olama_Users_Navigation') || current_user_can('olama_page_exam_tab_grade_level')) : ?><a href="?page=olama-exam&qb_type=grade_level" class="nav-tab <?php echo $qb_type === 'grade_level' ? 'nav-tab-active' : ''; ?>">
             <?php echo olama_exam_translate('Grade Level Questions'); ?>
-        </a>
+        </a><?php endif; ?>
     </h2>
 
     <!-- Academic Context (read-only) + Grade/Subject Selectors or Profession Selector -->

@@ -49,7 +49,7 @@ class Olama_Exam_Audit
     public static function render()
     {
         global $wpdb;
-        if (!current_user_can('manage_options')) {
+        if (!current_user_can('manage_options') && !current_user_can('olama_page_exam_audit')) {
             wp_die(olama_exam_translate('Access Denied'));
         }
         $attempt = absint($_GET['attempt_id'] ?? 0);
