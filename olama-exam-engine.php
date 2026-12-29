@@ -578,7 +578,7 @@ function olama_exam_translate($text)
         }
     }
 
-    $locale = get_locale();
+    $locale = function_exists('olama_erp_language') ? olama_erp_language() : get_locale();
     if ($locale && strpos((string)$locale, 'ar') === 0) {
         if (isset($translations[$text])) {
             return $translations[$text];
@@ -599,7 +599,7 @@ function olama_exam_translate($text)
             return $english_fallback[$text];
         }
     }
-    return $text;
+    return function_exists('olama_erp_ui') ? olama_erp_ui($text, 'exam-engine') : $text;
 }
 
 /**
